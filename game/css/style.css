@@ -1,0 +1,32 @@
+/* LANTERNFALL page shell: the game is one 1280x720 canvas, centred and
+   scaled to fit the window while keeping its aspect ratio. */
+html, body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #07080f;
+}
+body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background:
+    radial-gradient(1200px 700px at 50% 38%, #141830 0%, #07080f 62%, #04050a 100%);
+}
+#game {
+  display: block;
+  width: min(100vw, calc(100vh * 16 / 9));
+  height: min(100vh, calc(100vw * 9 / 16));
+  touch-action: none;
+  cursor: default;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.75);
+}
+/* Read aloud, never shown: the status line screen readers announce. */
+#status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

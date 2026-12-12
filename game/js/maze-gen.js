@@ -1,0 +1,264 @@
+// Maze generation: recursive backtracker, braiding for route choices, and
+// placement of keys, exit, treasure, traps and sentries. Also the BFS
+// helpers every hunter and the par-time calculation rely on.
+
+import { mulberry32 } from './config.js';
+
+export const DIRS = [
+  { name: 'N', dx: 0, dy: -1, opp: 'S' },
+  { name: 'E', dx: 1, dy: 0, opp: 'W' },
+  { name: 'S', dx: 0, dy: 1, opp: 'N' },
+  { name: 'W', dx: -1, dy: 0, opp: 'E' },
+];
+export const DIR_BY_NAME = Object.fromEntries(DIRS.map((d) => [d.name, d]));
+
+export function cellIndex(maze, x, y) { return y * maze.w + x; }
+export function inBounds(maze, x, y) { return x >= 0 && y >= 0 && x < maze.w && y < maze.h; }
+export function cellAt(maze, x, y) { return maze.cells[cellIndex(maze, x, y)]; }
+
+// Open neighbours of a cell (no wall between), as {x, y, dir}.
+export function openNeighbours(maze, x, y) {
+  const cell = cellAt(maze, x, y);
+  const out = [];
+  for (const d of DIRS) {
+    if (!cell.walls[d.name] && inBounds(maze, x + d.dx, y + d.dy)) {
+      out.push({ x: x + d.dx, y: y + d.dy, dir: d.name });
+    }
+  }
+  return out;
+}
+
+export function isOpen(maze, x, y, dirName) {
+  return inBounds(maze, x, y) && !cellAt(maze, x, y).walls[dirName];
+}
+
+// Breadth-first distances from one cell to everywhere reachable.
+export function bfsDistances(maze, sx, sy) {
+  const dist = new Int32Array(maze.w * maze.h).fill(-1);
+  const queue = [[sx, sy]];
+  dist[cellIndex(maze, sx, sy)] = 0;
+  for (let head = 0; head < queue.length; head++) {
+    const [x, y] = queue[head];
+    const d = dist[cellIndex(maze, x, y)];
+    for (const n of openNeighbours(maze, x, y)) {
+      const i = cellIndex(maze, n.x, n.y);
+      if (dist[i] === -1) { dist[i] = d + 1; queue.push([n.x, n.y]); }
+    }
+  }
+  return dist;
+}
+
+// Shortest path as a list of cells from (sx,sy) to (tx,ty), inclusive.
+export function findPath(maze, sx, sy, tx, ty) {
+  if (sx === tx && sy === ty) return [{ x: sx, y: sy }];
+  const prev = new Int32Array(maze.w * maze.h).fill(-2);
+  const queue = [[sx, sy]];
+  prev[cellIndex(maze, sx, sy)] = -1;
+  for (let head = 0; head < queue.length; head++) {
+    const [x, y] = queue[head];
+    for (const n of openNeighbours(maze, x, y)) {
+      const i = cellIndex(maze, n.x, n.y);
+      if (prev[i] !== -2) continue;
+      prev[i] = cellIndex(maze, x, y);
+      if (n.x === tx && n.y === ty) {
+        const path = [];
+        let cur = i;
+        while (cur !== -1) {
+          path.push({ x: cur % maze.w, y: Math.floor(cur / maze.w) });
+          cur = prev[cur];
+        }
+        return path.reverse();
+      }
+      queue.push([n.x, n.y]);
+    }
+  }
+  return null;
+}
+
+// Carve a perfect maze, then braid: knock out extra walls so loops exist
+// and the keeper has real route choices (and escapes from hunters).
+function carveMaze(w, h, rng, braidChance) {
+  const cells = [];
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      cells.push({ x, y, walls: { N: true, E: true, S: true, W: true } });
+    }
+  }
+  const maze = { w, h, cells };
+  const visited = new Uint8Array(w * h);
+  const stack = [[0, 0]];
+  visited[0] = 1;
+  while (stack.length > 0) {
+    const [x, y] = stack[stack.length - 1];
+    const options = DIRS.filter((d) => {
+      const nx = x + d.dx, ny = y + d.dy;
+      return inBounds(maze, nx, ny) && !visited[cellIndex(maze, nx, ny)];
+    });
+    if (options.length === 0) { stack.pop(); continue; }
+    const d = options[Math.floor(rng() * options.length)];
+    const nx = x + d.dx, ny = y + d.dy;
+    cellAt(maze, x, y).walls[d.name] = false;
+    cellAt(maze, nx, ny).walls[d.opp] = false;
+    visited[cellIndex(maze, nx, ny)] = 1;
+    stack.push([nx, ny]);
+  }
+  // Braiding: remove a share of remaining internal walls.
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      for (const d of [DIR_BY_NAME.E, DIR_BY_NAME.S]) {
+        const nx = x + d.dx, ny = y + d.dy;
+        if (!inBounds(maze, nx, ny)) continue;
+        if (cellAt(maze, x, y).walls[d.name] && rng() < braidChance) {
+          cellAt(maze, x, y).walls[d.name] = false;
+          cellAt(maze, nx, ny).walls[d.opp] = false;
+        }
+      }
+    }
+  }
+  return maze;
+}
+
+function deadEnds(maze) {
+  const out = [];
+  for (const c of maze.cells) {
+    const open = DIRS.filter((d) => !c.walls[d.name]).length;
+    if (open === 1) out.push({ x: c.x, y: c.y });
+  }
+  return out;
+}
+
+function shuffled(list, rng) {
+  const a = [...list];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+// Pick a cell far from the given anchors, preferring dead ends for treasure.
+function pickFarCell(maze, dist, anchors, used, rng, preferDeadEnd) {
+  const ends = new Set(deadEnds(maze).map((c) => cellIndex(maze, c.x, c.y)));
+  let best = null;
+  let bestScore = -Infinity;
+  for (const c of maze.cells) {
+    const i = cellIndex(maze, c.x, c.y);
+    if (used.has(i)) continue;
+    let nearest = Infinity;
+    for (const a of anchors) {
+      nearest = Math.min(nearest, Math.abs(c.x - a.x) + Math.abs(c.y - a.y));
+    }
+    const score = dist[i] * 1.0 + nearest * 1.6
+      + (preferDeadEnd && ends.has(i) ? 14 : 0) + rng() * 6;
+    if (score > bestScore) { bestScore = score; best = { x: c.x, y: c.y }; }
+  }
+  return best;
+}
+
+// Build one full level: maze plus everything placed inside it.
+export function generateLevel(def, seed) {
+  const rng = mulberry32(seed);
+  const maze = carveMaze(def.w, def.h, rng, def.braid);
+  const start = { x: 0, y: def.h - 1 };
+  const distFromStart = bfsDistances(maze, start.x, start.y);
+  const used = new Set([cellIndex(maze, start.x, start.y)]);
+
+  // Exit: the far corner region, as far from the start as the maze allows.
+  const exit = pickFarCell(maze, distFromStart, [start], used, rng, false);
+  used.add(cellIndex(maze, exit.x, exit.y));
+
+  // Keys: spread far from start, exit and each other; dead ends preferred.
+  const keys = [];
+  for (let k = 0; k < def.keys; k++) {
+    const anchors = [start, exit, ...keys];
+    const spot = pickFarCell(maze, distFromStart, anchors, used, rng, true);
+    keys.push({ x: spot.x, y: spot.y, id: k, taken: false });
+    used.add(cellIndex(maze, spot.x, spot.y));
+  }
+
+  const ends = shuffled(deadEnds(maze).filter((c) => !used.has(cellIndex(maze, c.x, c.y))), rng);
+  const freeCells = shuffled(
+    maze.cells.filter((c) => !used.has(cellIndex(maze, c.x, c.y))
+      && distFromStart[cellIndex(maze, c.x, c.y)] > 3)
+      .map((c) => ({ x: c.x, y: c.y })),
+    rng,
+  );
+  const take = (pool) => {
+    while (pool.length > 0) {
+      const c = pool.pop();
+      const i = cellIndex(maze, c.x, c.y);
+      if (!used.has(i)) { used.add(i); return c; }
+    }
+    return null;
+  };
+
+  // Gems scattered through corridors, a few tucked into dead ends.
+  const gems = [];
+  for (let i = 0; i < def.gems; i++) {
+    const spot = take(i % 4 === 0 && ends.length > 0 ? ends : freeCells) || take(freeCells);
+    if (spot) gems.push({ x: spot.x, y: spot.y, taken: false });
+  }
+
+  // Helpful pickups: oil, hearts, breaker charges, breadcrumbs, hourglass.
+  const pickups = [];
+  const pickupPlan = ['oil', 'oil', 'heart', 'breaker', 'crumbs', 'hourglass', 'oil'];
+  for (const kind of pickupPlan) {
+    const spot = take(freeCells);
+    if (spot) pickups.push({ x: spot.x, y: spot.y, kind, taken: false });
+  }
+
+  // Traps haunt the dead ends first: a wrong turn should cost something.
+  const trapKinds = ['spikes', 'goo', 'bell'];
+  const traps = [];
+  for (let i = 0; i < def.traps; i++) {
+    const spot = take(ends.length > 0 ? ends : freeCells) || take(freeCells);
+    if (spot) traps.push({ x: spot.x, y: spot.y, kind: trapKinds[i % trapKinds.length], armed: true, cooldown: 0 });
+  }
+
+  // Braziers: oil refills spread across the maze.
+  const braziers = [];
+  for (let i = 0; i < def.braziers; i++) {
+    const anchors = [start, ...braziers];
+    const spot = pickFarCell(maze, distFromStart, anchors, used, rng, false);
+    if (spot) { braziers.push({ x: spot.x, y: spot.y }); used.add(cellIndex(maze, spot.x, spot.y)); }
+  }
+
+  // Sentry spawns: away from the start so the opening seconds are safe.
+  const sentrySpawns = [];
+  const spawnKinds = [
+    ...Array(def.wardens).fill('warden'),
+    ...Array(def.stalkers).fill('stalker'),
+    ...Array(def.wraiths).fill('wraith'),
+  ];
+  for (const kind of spawnKinds) {
+    const anchors = [start, ...sentrySpawns];
+    const spot = pickFarCell(maze, distFromStart, anchors, new Set(), rng, false);
+    if (spot) sentrySpawns.push({ x: spot.x, y: spot.y, kind });
+  }
+
+  // Par: the honest route start -> keys (nearest order) -> exit, with slack.
+  const route = [start];
+  const remaining = [...keys];
+  let cursor = start;
+  let parMoves = 0;
+  while (remaining.length > 0) {
+    let bestIdx = 0, bestLen = Infinity;
+    remaining.forEach((k, i) => {
+      const p = findPath(maze, cursor.x, cursor.y, k.x, k.y);
+      if (p && p.length < bestLen) { bestLen = p.length; bestIdx = i; }
+    });
+    const next = remaining.splice(bestIdx, 1)[0];
+    parMoves += bestLen - 1;
+    route.push(next);
+    cursor = next;
+  }
+  const exitPath = findPath(maze, cursor.x, cursor.y, exit.x, exit.y);
+  parMoves += (exitPath ? exitPath.length - 1 : 40);
+  const parTime = Math.round(parMoves / 2.9 + 18);
+
+  return {
+    ...maze, start, exit, keys, gems, pickups, traps, braziers,
+    sentrySpawns, parMoves: Math.round(parMoves * 1.55), parTime,
+    seed,
+  };
+}

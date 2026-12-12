@@ -1,14 +1,20 @@
 // LANTERNFALL main: game state, input, the frame loop, level flow, event
-// handling (sounds, callouts, run log), and the screenshot staging hooks.
+// handling (sounds, callouts, run log), boss phases, shrine dilemmas,
+// charms, medals, escape streaks, the ghost rival, and the screenshot
+// staging hooks.
 
 import { LAYOUT, TILE, CELL, LEVELS, KEY_NAMES, KEY_COLORS, TUNING, formatTime } from './config.js';
 import { generateLevel, findPath, bfsDistances, cellIndex } from './maze-gen.js';
 import { createPlayer, updatePlayer, hurtPlayer, TOOLS } from './player.js';
-import { createSentries, updateSentries, SENTRY_NAMES } from './sentries.js';
+import { createSentries, makeSentry, updateSentries, SENTRY_NAMES, nearestSentry } from './sentries.js';
 import { drawWorld, updateParticles, burst, ringFx, floater, cellToWorldX, cellToWorldY } from './render.js';
 import { drawHUD } from './hud.js';
 import { drawTitle, drawLevelCard, drawResults } from './screens.js';
 import { initAudio, setMuted, isMuted, sfx, startAmbience, stopAmbience } from './audio.js';
+import { CHARMS, CHARM_BY_ID, hasCharm } from './charms.js';
+import { MEDAL_BY_ID } from './medals.js';
+import { bossForZone } from './bosses.js';
+import { dilemmaFor } from './shrines.js';
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
@@ -25,6 +31,19 @@ const G = {
   shake: 0, flashFx: 0, compassT: 0, compassCd: 0, compassTarget: null,
   breadcrumbs: [], crumbsLeft: TUNING.startBreadcrumbs,
   breakerCharges: TUNING.startBreakerCharges,
+  toolCharges: {
+    leap: TUNING.startLeapCharges, smoke: TUNING.startSmokeCharges,
+    echo: TUNING.startEchoCharges, slick: TUNING.startSlickCharges,
+  },
+  toolCd: { leap: 0, smoke: 0, echo: 0, slick: 0 },
+  smokeT: 0, echoT: 0, slicks: [],
+  charms: [], medals: [], toasts: [], toolsUsed: new Set(),
+  bossDef: null, shrineModal: null, rival: null, playerProgress: 0,
+  streakT: 0, streakCount: 0, bestStreak: 0, nearMissTotal: 0,
+  bossStuns: 0, shrineChoices: 0, crumbsDroppedTotal: 0,
+  secondWindUsed: false,
+  sentrySpeedMul: 1, wardenSpeedMul: 1, oilDrainMul: 1, speedMul: 1, lightMul: 1,
+  zoneTimes: [0, 0, 0, 0, 0, 0],
   pathTrail: [], damageThisLevel: false, damageTaken: 0,
   oilWarned: false, bumpCooldown: 0, alertCalloutCd: 0, lockedMsgCd: 0,
   keyNames: KEY_NAMES, keyColors: KEY_COLORS,
@@ -51,6 +70,61 @@ function showCallout(text, sub, color = '#ffe9a8', dur = 2.3) {
   G.callout = { text, sub, color, t: 0, dur };
 }
 
+function pushToast(toast) {
+  G.toasts.push({ t: 0, dur: 3.6, ...toast });
+  if (G.toasts.length > 3) G.toasts.shift();
+}
+
+// Medals land live: score, toast, log, jingle — once each per run.
+function awardMedal(id) {
+  if (G.medals.includes(id)) return;
+  const medal = MEDAL_BY_ID[id];
+  if (!medal) return;
+  G.medals.push(id);
+  G.score += TUNING.medalScore;
+  sfx.medal();
+  pushToast({
+    title: `MEDAL — ${medal.name}`,
+    sub: `${medal.desc} · +${TUNING.medalScore}`,
+    color: medal.color, medal,
+  });
+  logEvent(`Medal earned: ${medal.name}`);
+}
+
+function checkToolboxMedal() {
+  if (G.toolsUsed.size >= 8) awardMedal('toolbox');
+}
+
+// Grant a charm relic with its immediate effects; duplicates melt to score.
+function grantCharm(id, source = 'found') {
+  const charm = CHARM_BY_ID[id];
+  if (!charm) return false;
+  if (G.charms.includes(id)) {
+    G.score += 400;
+    floater(G, G.player.px, G.player.py - 0.9, `${charm.name} melts +400`, '#ffe9a8');
+    logEvent(`Duplicate charm melted: ${charm.name}`);
+    return false;
+  }
+  G.charms.push(id);
+  sfx.charm();
+  burst(G, G.player.px, G.player.py, 26, charm.color, 2.6, 0.9);
+  ringFx(G, G.player.px, G.player.py, 1.8, charm.color);
+  if (id === 'iron-heart') G.lives = Math.min(TUNING.maxLives + 1, G.lives + 1);
+  if (id === 'miser-knot') {
+    G.breakerCharges += 1;
+    G.crumbsLeft += 4;
+    for (const k of Object.keys(G.toolCharges)) G.toolCharges[k] += 1;
+  }
+  pushToast({
+    title: `CHARM — ${charm.name}`,
+    sub: charm.desc,
+    color: charm.color, charm,
+  });
+  logEvent(`Charm ${source}: ${charm.name}`);
+  if (G.charms.length >= 4) awardMedal('charm-collector');
+  return true;
+}
+
 function updateObjectives() {
   const main = G.objectives[0];
   if (!main) return;
@@ -75,24 +149,97 @@ G.emit = (type, data = {}) => {
     case 'bump': sfx.bump(); break;
     case 'compass':
       sfx.compass();
+      checkToolboxMedal();
       G.compassTarget = G.maze.keys.find((k) => !k.taken) || G.maze.exit;
       logEvent('Compass pulse');
       break;
-    case 'crumb': sfx.crumb(); break;
+    case 'crumb':
+      sfx.crumb();
+      if (G.crumbsDroppedTotal >= 10) awardMedal('trailblazer');
+      checkToolboxMedal();
+      break;
     case 'breaker':
       sfx.breaker();
       G._layerDirty = true;
       G.wallsBrokenTotal += 1;
+      if (G.wallsBrokenTotal >= 3) awardMedal('breacher');
+      checkToolboxMedal();
       logEvent('Wall smashed open');
       showCallout('WALL BREACHED!', 'The crash draws every hunter near', '#ffb347', 1.7);
       break;
     case 'flash':
       sfx.flash();
+      checkToolboxMedal();
       if (data.stunned > 0) {
         G.stunnedTotal += data.stunned;
+        if (data.stunned >= 3) awardMedal('flash-master');
         logEvent(`Lantern flash stunned ${data.stunned} hunter${data.stunned > 1 ? 's' : ''}`);
-        showCallout('LANTERN FLASH!', `${data.stunned} hunter${data.stunned > 1 ? 's' : ''} stunned — move!`, '#fff3c4', 1.7);
+        if (!G._bossFlashCallout) {
+          showCallout('LANTERN FLASH!', `${data.stunned} hunter${data.stunned > 1 ? 's' : ''} stunned — move!`, '#fff3c4', 1.7);
+        }
       }
+      G._bossFlashCallout = false;
+      break;
+    case 'bossFlash': {
+      const boss = data.boss;
+      G.bossStuns += 1;
+      awardMedal('boss-stunner');
+      G._bossFlashCallout = true;
+      sfx.boss();
+      G.shake = Math.max(G.shake, 0.5);
+      burst(G, boss.px, boss.py, 40, '#ffd76a', 3.4, 1);
+      if (boss.guard <= 0 && !boss.banished) {
+        boss.banished = true;
+        boss.stunT = 999;
+        G.score += TUNING.bossBanishScore;
+        awardMedal('boss-banisher');
+        burst(G, boss.px, boss.py, 80, '#ffe9a8', 4.2, 1.4);
+        ringFx(G, boss.px, boss.py, 3.4, '#ffd76a');
+        showCallout('BOSS BANISHED!', `${G.bossDef.name} dissolves · +${TUNING.bossBanishScore}`, '#ffd76a', 2.8);
+        logEvent(`Boss banished: ${G.bossDef.name}`);
+      } else {
+        boss.bossPhase = Math.min(3, boss.bossPhase + 1);
+        showCallout('BOSS STUNNED!', `Guard cracked — phase ${boss.bossPhase}, it calls a stalker!`, '#ffb3b3', 2.2);
+        logEvent(`Boss guard cracked (phase ${boss.bossPhase})`);
+        if (boss.summons < 2) {
+          boss.summons += 1;
+          const spot = { x: Math.round(boss.px), y: Math.round(boss.py), kind: 'stalker' };
+          const summoned = makeSentry(spot, G.sentries.length);
+          summoned.alertCell = { x: G.player.cx, y: G.player.cy };
+          G.sentries.push(summoned);
+          burst(G, boss.px, boss.py, 26, '#b18cff', 2.6, 0.8);
+        }
+      }
+      break;
+    }
+    case 'leap':
+      sfx.leap();
+      checkToolboxMedal();
+      logEvent('Leap boots — airborne!');
+      break;
+    case 'smoke':
+      sfx.smoke();
+      checkToolboxMedal();
+      showCallout('SMOKE VEIL!', 'Invisible for 4 seconds — slip away', '#c9d6ea', 1.8);
+      logEvent('Smoke veil — hunters blinded');
+      break;
+    case 'echo':
+      sfx.echo();
+      checkToolboxMedal();
+      showCallout('ECHO BELL!', 'Keys, traps and shrines lit on the map', '#7fe8ff', 1.9);
+      logEvent('Echo bell rung');
+      break;
+    case 'slick':
+      sfx.slick();
+      checkToolboxMedal();
+      logEvent('Oil slick poured');
+      break;
+    case 'slicked':
+      floater(G, G.player.px, G.player.py - 1.1, 'HUNTER SLICKED!', '#ffb347');
+      break;
+    case 'secondWind':
+      showCallout('SECOND WIND!', 'The charm refuses your death — run!', '#8fe388', 2.2);
+      logEvent('Second Wind saved the keeper');
       break;
     case 'denied':
       sfx.denied();
@@ -114,6 +261,8 @@ G.emit = (type, data = {}) => {
       break;
     case 'hurt':
       sfx.hurt();
+      G.streakCount = 0;
+      G.streakT = 0;
       logEvent(`${data.source || 'Something'} hit you — ${G.lives} ${G.lives === 1 ? 'life' : 'lives'} left`);
       if (G.lives > 0) showCallout('CAUGHT!', `${data.source || 'A hunter'} got you — ${G.lives} ${G.lives === 1 ? 'life' : 'lives'} left`, '#ff8a8a', 1.6);
       break;
@@ -133,17 +282,19 @@ function revealAround(cx, cy, radius = TUNING.revealRadius) {
 }
 
 G.onEnterCell = (x, y) => {
-  revealAround(x, y);
+  revealAround(x, y, TUNING.revealRadius * (hasCharm(G, 'echo-ear') ? 1.25 : 1));
   const maze = G.maze;
 
   for (const gem of maze.gems) {
     if (!gem.taken && gem.x === x && gem.y === y) {
       gem.taken = true;
       G.gemsGot += 1;
-      G.score += TUNING.gemScore;
-      floater(G, x, y - 0.55, `+${TUNING.gemScore}`, '#6ee7ff');
+      const value = Math.round(TUNING.gemScore * (hasCharm(G, 'greedy-eye') ? 1.5 : 1));
+      G.score += value;
+      floater(G, x, y - 0.55, `+${value}`, '#6ee7ff');
       burst(G, x, y, 10, '#6ee7ff', 1.7, 0.55);
       sfx.gem();
+      if (G.totalGems + G.gemsGot >= 40) awardMedal('gem-hoarder');
     }
   }
 
@@ -151,12 +302,14 @@ G.onEnterCell = (x, y) => {
     if (!key.taken && key.x === x && key.y === y) {
       key.taken = true;
       G.keysGot += 1;
-      G.score += TUNING.keyScore;
+      G.score += TUNING.keyScore + (hasCharm(G, 'golden-touch') ? 150 : 0);
       burst(G, x, y, 30, '#ffd76a', 2.8, 0.9);
       ringFx(G, x, y, 1.7, '#ffd76a');
+      awardMedal('first-light');
       logEvent(`${KEY_NAMES[key.id]} found (${G.keysGot}/${maze.keys.length})`);
       if (G.keysGot >= maze.keys.length) {
         G.exitOpen = true;
+        awardMedal('portal-keeper');
         sfx.gateOpen();
         showCallout('EXIT OPEN!', 'The golden portal is open — run!', '#ffd76a', 2.6);
         logEvent('Exit portal open');
@@ -179,7 +332,7 @@ G.onEnterCell = (x, y) => {
       sfx.oil();
       logEvent('Oil flask — lantern refilled');
     } else if (item.kind === 'heart') {
-      G.lives = Math.min(TUNING.maxLives, G.lives + 1);
+      G.lives = Math.min(TUNING.maxLives + (hasCharm(G, 'iron-heart') ? 1 : 0), G.lives + 1);
       floater(G, x, y - 0.55, '+1 LIFE', '#ff8aa0');
       burst(G, x, y, 16, '#ff8aa0', 2, 0.7);
       sfx.heart();
@@ -199,6 +352,37 @@ G.onEnterCell = (x, y) => {
       floater(G, x, y - 0.55, '-15 SECONDS', '#ffe9a8');
       sfx.hourglass();
       logEvent('Hourglass — time bends back');
+    } else if (['leap', 'smoke', 'echo', 'slick'].includes(item.kind)) {
+      G.toolCharges[item.kind] += 1;
+      const names = { leap: '+LEAP BOOTS', smoke: '+SMOKE VEIL', echo: '+ECHO BELL', slick: '+OIL SLICK' };
+      floater(G, x, y - 0.55, names[item.kind], '#a8e88a');
+      burst(G, x, y, 14, '#a8e88a', 1.9, 0.6);
+      sfx.key();
+      logEvent(`Tool charge: ${item.kind}`);
+    }
+  }
+
+  // Charm relic in its dead end.
+  for (const spot of maze.charms || []) {
+    if (!spot.taken && spot.x === x && spot.y === y) {
+      spot.taken = true;
+      grantCharm(spot.id, 'found');
+      showCallout('CHARM FOUND!', `${CHARM_BY_ID[spot.id].name} — ${CHARM_BY_ID[spot.id].desc}`, '#ffe9a8', 2.2);
+    }
+  }
+
+  // Shrine altar: stepping up opens the dilemma modal (hunters freeze).
+  for (const shrine of maze.shrines || []) {
+    if (!shrine.used && shrine.x === x && shrine.y === y && !G.shrineModal) {
+      shrine.used = true;
+      G.shrineModal = {
+        shrine,
+        dilemma: dilemmaFor(maze.seed + shrine.x * 7 + shrine.y * 13, G.levelIndex),
+      };
+      sfx.shrine();
+      burst(G, x, y - 0.4, 30, '#b18cff', 2.4, 0.9);
+      ringFx(G, x, y, 2, '#b18cff');
+      logEvent('A shrine offers a bargain');
     }
   }
 
@@ -210,7 +394,7 @@ G.onEnterCell = (x, y) => {
       if (hurtPlayer(G, 'Spike trap')) logEvent('Spike trap sprung');
     } else if (trap.kind === 'goo') {
       trap.cooldown = 1.2;
-      G.player.slowT = 2.4;
+      G.player.slowT = hasCharm(G, 'soft-boots') ? 0.9 : 2.4;
       sfx.goo();
       floater(G, x, y - 0.55, 'SLOWED!', '#a8e88a');
       logEvent('Slow goo — boots stuck');
@@ -234,19 +418,211 @@ G.onEnterCell = (x, y) => {
   updateObjectives();
 };
 
+// ---------- shrine dilemmas ----------
+function chooseShrine(index) {
+  const modal = G.shrineModal;
+  if (!modal) return;
+  const choice = modal.dilemma.choices[index];
+  G.shrineModal = null;
+  G.shrineChoices += 1;
+  if (G.shrineChoices >= 3) awardMedal('shrine-devotee');
+  const p = G.player;
+  switch (choice.effect) {
+    case 'oil-wardens':
+      G.oil = 100;
+      G.wardenSpeedMul *= 1.15;
+      floater(G, p.px, p.py - 0.9, 'LANTERN FULL', '#ffb347');
+      break;
+    case 'heal-darken':
+      G.lives = Math.min(TUNING.maxLives + (hasCharm(G, 'iron-heart') ? 1 : 0), G.lives + 1);
+      G.explored.fill(0);
+      revealAround(p.cx, p.cy);
+      floater(G, p.px, p.py - 0.9, '+1 LIFE · MAP DARK', '#ff8aa0');
+      break;
+    case 'charm-stalker': {
+      const missing = CHARMS.filter((c) => !G.charms.includes(c.id));
+      if (missing.length) grantCharm(missing[Math.floor(Math.random() * missing.length)].id, 'granted by shrine');
+      const summoned = makeSentry({ x: Math.min(G.maze.w - 1, p.cx + 6), y: p.cy, kind: 'stalker' }, G.sentries.length);
+      G.sentries.push(summoned);
+      showCallout('A STALKER JOINS!', 'The shrine collects its price', '#ffb3b3', 2);
+      break;
+    }
+    case 'tools-oil':
+      G.breakerCharges += 2;
+      G.crumbsLeft += 6;
+      for (const k of Object.keys(G.toolCharges)) G.toolCharges[k] += 2;
+      G.oil = Math.max(0, G.oil - 30);
+      floater(G, p.px, p.py - 0.9, '+2 ALL TOOLS · -30 OIL', '#a8e88a');
+      break;
+    case 'gold-hunters':
+      G.score += 1200;
+      G.sentrySpeedMul *= 1.1;
+      burst(G, p.px, p.py, 44, '#ffd76a', 3.2, 1);
+      floater(G, p.px, p.py - 0.9, '+1,200', '#ffd76a');
+      break;
+    case 'map-alert': {
+      // Reveal half the maze (checker of explored cells), hunters converge.
+      for (let i = 0; i < G.explored.length; i++) {
+        const cx = i % G.maze.w, cy = Math.floor(i / G.maze.w);
+        if ((cx + cy) % 2 === 0) G.explored[i] = 1;
+      }
+      for (const s of G.sentries) s.alertCell = { x: p.cx, y: p.cy };
+      showCallout('THE MAP BLOOMS!', 'And every hunter heard it', '#7fe8ff', 2);
+      break;
+    }
+    case 'breaker-traps':
+      G.breakerCharges += 3;
+      for (const trap of G.maze.traps) trap.cooldown = 0;
+      floater(G, p.px, p.py - 0.9, '+3 BREAKERS · TRAPS ARMED', '#c9d6ea');
+      break;
+    case 'life-drain':
+      G.lives = Math.min(TUNING.maxLives + (hasCharm(G, 'iron-heart') ? 1 : 0), G.lives + 1);
+      G.oil = 100;
+      G.oilDrainMul *= 1.4;
+      floater(G, p.px, p.py - 0.9, '+1 LIFE · OIL BURNS FAST', '#ff8aa0');
+      break;
+    case 'speed-dark':
+      G.speedMul *= 1.18;
+      G.lightMul *= 0.78;
+      floater(G, p.px, p.py - 0.9, 'SWIFT · DIM', '#a8e88a');
+      break;
+    case 'stun-score':
+      for (const s of G.sentries) if (!s.banished) s.stunT = Math.max(s.stunT, 5);
+      G.score = Math.max(0, G.score - 500);
+      showCallout('HUNTERS FROZEN!', 'Five seconds — run! (-500)', '#fff3c4', 2);
+      break;
+    case 'echo-bell':
+      G.echoT = TUNING.echoSeconds;
+      for (const s of G.sentries) s.alertCell = { x: p.cx, y: p.cy };
+      sfx.echo();
+      sfx.bell();
+      showCallout('ECHO + ALARM!', 'The map lights up — so do the hunters', '#7fe8ff', 2);
+      break;
+    case 'crumbs-rival':
+      G.crumbsLeft += 8;
+      G.toolCharges.leap += 2;
+      if (G.rival && !G.rival.done) G.rival.dist = Math.min(G.rival.path.length - 1, G.rival.dist + 6);
+      floater(G, p.px, p.py - 0.9, '+8 CRUMBS · RIVAL SURGES', '#7fe8ff');
+      break;
+    default: break;
+  }
+  sfx.shrine();
+  burst(G, p.px, p.py, 30, '#b18cff', 2.6, 0.9);
+  logEvent(`Shrine choice: ${choice.blessing} / ${choice.curse}`);
+  statusEl.textContent = `Shrine: ${choice.blessing}. Curse: ${choice.curse}.`;
+}
+G.chooseShrine = chooseShrine;
+
+// ---------- ghost rival + escape streak ----------
+// The rival races the shortest route to the exit at a steady ghost pace.
+function setupRival() {
+  if (!G.def.rival) { G.rival = null; return; }
+  const path = findPath(G.maze, G.maze.start.x, G.maze.start.y, G.maze.exit.x, G.maze.exit.y) || [G.maze.start];
+  G.rival = {
+    path, dist: 0, px: G.maze.start.x, py: G.maze.start.y,
+    dir: 'E', progress: 0, done: false,
+    speed: Math.max(1.15, (path.length - 1) / Math.max(30, G.maze.parTime * 1.25)),
+  };
+}
+
+function updateRival(dt) {
+  const rival = G.rival;
+  // Player progress: keys gathered plus closing distance to the exit.
+  const distField = bfsDistances(G.maze, G.maze.exit.x, G.maze.exit.y);
+  const myDist = distField[cellIndex(G.maze, G.player.cx, G.player.cy)];
+  const startDist = Math.max(1, distField[cellIndex(G.maze, G.maze.start.x, G.maze.start.y)]);
+  const keyFrac = G.maze.keys.length ? G.keysGot / G.maze.keys.length : 1;
+  G.playerProgress = Math.max(0, Math.min(1,
+    keyFrac * 0.55 + (1 - Math.max(0, myDist) / startDist) * 0.45));
+  if (!rival || rival.done) return;
+  rival.dist += rival.speed * dt;
+  const total = Math.max(1, rival.path.length - 1);
+  rival.progress = Math.min(1, rival.dist / total);
+  const i = Math.min(total - 1, Math.floor(rival.dist));
+  const a = rival.path[i];
+  const b = rival.path[Math.min(rival.path.length - 1, i + 1)];
+  const k = Math.min(1, rival.dist - i);
+  rival.px = a.x + (b.x - a.x) * k;
+  rival.py = a.y + (b.y - a.y) * k;
+  if (b.x !== a.x) rival.dir = b.x > a.x ? 'E' : 'W';
+  if (rival.progress >= 1) {
+    rival.done = true;
+    G.score = Math.max(0, G.score - 300);
+    sfx.rival();
+    showCallout('RIVAL ESCAPED FIRST!', 'Wren slips out ahead of you · -300', '#aee6ff', 2.4);
+    logEvent('Ghost rival reached the exit first');
+  }
+}
+
+// Escape streak: danger close by without a catch builds the multiplier;
+// a hunter that nearly touches you then falls away is a near miss.
+function updateStreak(dt) {
+  const near = nearestSentry(G);
+  const dist = near ? near.dist : 99;
+  if (dist < 1.7 && dist > 0.55 && G.smokeT <= 0) {
+    G.streakT += dt;
+    if (G.streakT >= 1.15) {
+      G.streakT = 0;
+      G.streakCount += 1;
+      G.bestStreak = Math.max(G.bestStreak, G.streakCount);
+      const bonus = 50 * G.streakCount;
+      G.score += bonus;
+      floater(G, G.player.px, G.player.py - 1.05, `STREAK x${G.streakCount} +${bonus}`, '#ffd76a');
+      if (G.streakCount >= 5) awardMedal('escape-artist');
+    }
+  } else if (dist > 3.2) {
+    G.streakT = Math.max(0, G.streakT - dt * 0.7);
+    if (G.streakCount > 0 && dist > 5) G.streakCount = 0;
+  }
+  for (const s of G.sentries) {
+    if (s.banished || s.stunT > 0) continue;
+    const d = Math.hypot(s.px - G.player.px, s.py - G.player.py);
+    if (d < 0.92 && d > 0.52 && G.smokeT <= 0 && !G.player.leap) s.nearMissArmed = true;
+    if (s.nearMissArmed && d > 1.55 && s.nearMissCd <= 0) {
+      s.nearMissArmed = false;
+      s.nearMissCd = 6;
+      G.nearMissTotal += 1;
+      const value = Math.round(TUNING.nearMissScore * (hasCharm(G, 'lucky-coin') ? 1.5 : 1));
+      G.score += value;
+      sfx.nearMiss();
+      awardMedal('close-shave');
+      showCallout(`NEAR MISS +${value}`, 'Felt its breath — and kept running', '#ffb3d9', 1.9);
+      logEvent(`Near miss +${value}`);
+      burst(G, G.player.px, G.player.py, 18, '#ffb3d9', 2.4, 0.7);
+    }
+    if (d > 2.6) s.nearMissArmed = false;
+  }
+}
+
 // ---------- level flow ----------
 function loadLevel(index, seedOverride = null) {
   G.levelIndex = index;
   G.def = LEVELS[index];
   const seed = seedOverride ?? (G.runSeed + index * 7919);
-  G.maze = generateLevel(G.def, seed);
+  G.maze = generateLevel(G.def, seed, index);
   G.player = createPlayer(G.maze.start);
   G.sentries = createSentries(G.maze);
+  G.bossDef = G.def.boss ? bossForZone(G.def.zone) : null;
   G.explored = new Uint8Array(G.maze.w * G.maze.h);
   G.particles = [];
   G.rings = [];
   G.floaters = [];
   G.breadcrumbs = [];
+  G.slicks = [];
+  G.smokeT = 0;
+  G.echoT = 0;
+  G.shrineModal = null;
+  G.streakT = 0;
+  G.streakCount = 0;
+  G.playerProgress = 0;
+  // Shrine curses are level-scoped; the next descent starts clean.
+  G.sentrySpeedMul = 1;
+  G.wardenSpeedMul = 1;
+  G.oilDrainMul = 1;
+  G.speedMul = 1;
+  G.lightMul = 1;
+  for (const k of Object.keys(G.toolCd)) G.toolCd[k] = 0;
+  setupRival();
   G.pathTrail = [{ ...G.maze.start }];
   G.gemsGot = 0;
   G.keysGot = 0;
@@ -267,14 +643,38 @@ function loadLevel(index, seedOverride = null) {
     { label: '', done: false, main: true },
     { label: `Collect ${gemTarget} gems`, done: false, target: gemTarget },
     { label: 'Take no damage', done: false },
-    { label: `Beat par ${formatTime(G.maze.parTime)}`, done: false },
+    G.def.boss
+      ? { label: 'Stun or banish the boss', done: false, bossObj: true }
+      : G.def.rival
+        ? { label: 'Beat rival Wren to exit', done: false, rivalObj: true }
+        : { label: `Beat par ${formatTime(G.maze.parTime)}`, done: false },
   ];
   G.log = [];
+  if (G.def.boss) logEvent(`${G.bossDef.name} holds the gate`);
+  if (G.def.rival) logEvent('Ghost rival Wren is racing you');
   revealAround(G.maze.start.x, G.maze.start.y);
   updateObjectives();
   snapCamera();
   startAmbience(G.def.zone);
   statusEl.textContent = `Level ${index + 1}: ${G.def.name}. ${G.def.whatsNew}`;
+}
+
+function resetRunSystems() {
+  G.charms = [];
+  G.medals = [];
+  G.toasts = [];
+  G.toolsUsed = new Set();
+  G.toolCharges = {
+    leap: TUNING.startLeapCharges, smoke: TUNING.startSmokeCharges,
+    echo: TUNING.startEchoCharges, slick: TUNING.startSlickCharges,
+  };
+  G.toolCd = { leap: 0, smoke: 0, echo: 0, slick: 0 };
+  G.smokeT = 0; G.echoT = 0; G.slicks = [];
+  G.shrineModal = null;
+  G.streakT = 0; G.streakCount = 0; G.bestStreak = 0; G.nearMissTotal = 0;
+  G.bossStuns = 0; G.shrineChoices = 0; G.crumbsDroppedTotal = 0;
+  G.secondWindUsed = false;
+  G.zoneTimes = [0, 0, 0, 0, 0, 0];
 }
 
 function startRun() {
@@ -290,6 +690,7 @@ function startRun() {
   G.fullLog = [];
   G.results = null;
   G.paused = false;
+  resetRunSystems();
   loadLevel(0);
   G.screen = 'card';
   G.cardT = 0;
@@ -297,16 +698,33 @@ function startRun() {
 
 function levelClear() {
   const timeBonus = Math.max(0, Math.round((G.maze.parTime - G.levelTime) * 10));
-  let bonus = TUNING.clearScore + timeBonus;
+  let bonus = TUNING.clearScore + timeBonus
+    + (hasCharm(G, 'golden-touch') ? 200 : 0);
   const notes = [];
   if (!G.damageThisLevel) {
     bonus += TUNING.noDamageBonus;
     G.objectives[2].done = true;
     notes.push('no damage');
+    awardMedal('untouched');
   }
   if (G.levelTime <= G.maze.parTime) {
-    G.objectives[3].done = true;
     notes.push('beat par');
+    awardMedal('speedrunner');
+    if (!G.objectives[3].bossObj && !G.objectives[3].rivalObj) G.objectives[3].done = true;
+  }
+  if (G.oil >= 70) awardMedal('oil-keeper');
+  if (G.def.boss) {
+    awardMedal('zone-clear');
+    const boss = G.sentries.find((s) => s.kind === 'boss');
+    if (boss && (boss.banished || boss.guard < 99)) G.objectives[3].done = true;
+    notes.push('boss gate escaped');
+  }
+  if (G.rival && !G.rival.done) {
+    bonus += TUNING.rivalBeatScore;
+    notes.push('beat the rival');
+    awardMedal('ghost-beater');
+    if (G.objectives[3].rivalObj) G.objectives[3].done = true;
+    G.rival.done = true;
   }
   for (const obj of G.objectives.slice(1)) {
     if (obj.done) bonus += TUNING.objectiveBonus;
@@ -315,6 +733,7 @@ function levelClear() {
   G.score += bonus;
   G.levelsCleared += 1;
   G.totalTime += G.levelTime;
+  G.zoneTimes[G.def.zone] += G.levelTime;
   G.totalMoves += G.moves;
   G.totalGems += G.gemsGot;
   G.totalKeys += G.keysGot;
@@ -326,21 +745,28 @@ function levelClear() {
   showCallout('LEVEL CLEAR!', `+${bonus} — ${formatTime(G.levelTime)} · ${G.moves} moves`, '#8fe388', 2.4);
   G.screen = 'clear';
   G.clearT = 0;
+  G.shrineModal = null;
+  // The descent restocks the keeper a little between gates.
   G.crumbsLeft += 3;
+  G.breakerCharges += G.levelIndex % 3 === 2 ? 1 : 0;
+  for (const k of Object.keys(G.toolCharges)) {
+    G.toolCharges[k] = Math.min(6, G.toolCharges[k] + 1);
+  }
 }
 
 function finishRun(escaped) {
   if (!escaped) {
     G.totalTime += G.levelTime;
+    G.zoneTimes[G.def.zone] += G.levelTime;
     G.totalMoves += G.moves;
     G.totalGems += G.gemsGot;
     G.totalKeys += G.keysGot;
   }
   const score = G.score;
   let grade = 'C';
-  if (escaped && score >= 14000) grade = 'S';
-  else if (escaped || score >= 10000) grade = 'A';
-  else if (score >= 6000 || G.levelsCleared >= 6) grade = 'B';
+  if (escaped && score >= 30000) grade = 'S';
+  else if (escaped || score >= 20000) grade = 'A';
+  else if (score >= 10000 || G.levelsCleared >= 12) grade = 'B';
   const newBest = score > G.best;
   if (newBest) { G.best = score; saveBest(); }
   G.results = {
@@ -349,7 +775,12 @@ function finishRun(escaped) {
     keys: G.totalKeys, damage: G.damageTaken,
     levelsCleared: G.levelsCleared,
     stunned: G.stunnedTotal, wallsBroken: G.wallsBrokenTotal,
+    medals: [...G.medals], charms: [...G.charms],
+    bossStuns: G.bossStuns, nearMisses: G.nearMissTotal,
+    shrineChoices: G.shrineChoices, bestStreak: G.bestStreak,
+    zoneTimes: [...G.zoneTimes],
   };
+  G.shrineModal = null;
   logEvent(escaped ? 'Escaped the labyrinth' : 'The lantern went out');
   if (escaped) sfx.victory(); else sfx.gameOver();
   stopAmbience();
@@ -422,6 +853,11 @@ window.addEventListener('keydown', (e) => {
     if (e.code === 'Enter' || e.code === 'Space') descend();
     return;
   }
+  if (G.shrineModal && G.screen === 'play') {
+    if (e.code === 'Digit1') chooseShrine(0);
+    else if (e.code === 'Digit2') chooseShrine(1);
+    return;
+  }
   if (e.code === 'KeyP' || e.code === 'Escape') {
     if (G.screen === 'play') G.paused = !G.paused;
     return;
@@ -431,6 +867,10 @@ window.addEventListener('keydown', (e) => {
   else if (e.code === 'KeyE' || e.code === 'Digit2') TOOLS[1].use(G);
   else if (e.code === 'Space' || e.code === 'Digit3') TOOLS[2].use(G);
   else if (e.code === 'KeyF' || e.code === 'Digit4') TOOLS[3].use(G);
+  else if (e.code === 'KeyR' || e.code === 'Digit5') TOOLS[4].use(G);
+  else if (e.code === 'KeyV' || e.code === 'Digit6') TOOLS[5].use(G);
+  else if (e.code === 'KeyB' || e.code === 'Digit7') TOOLS[6].use(G);
+  else if (e.code === 'KeyX' || e.code === 'Digit8') TOOLS[7].use(G);
 });
 
 window.addEventListener('keyup', (e) => {
@@ -459,6 +899,8 @@ canvas.addEventListener('click', (e) => {
       sfx.click();
       if (b.action === 'start' || b.action === 'restart') startRun();
       else if (b.action === 'menu') { G.screen = 'title'; stopAmbience(); }
+      else if (b.action === 'shrine0') chooseShrine(0);
+      else if (b.action === 'shrine1') chooseShrine(1);
       return;
     }
   }
@@ -479,7 +921,7 @@ canvas.addEventListener('click', (e) => {
 let lastTs = performance.now();
 function frame(ts) {
   requestAnimationFrame(frame);
-  const dt = Math.min(0.1, (ts - lastTs) / 1000);
+  const dt = Math.min(0.2, (ts - lastTs) / 1000);
   lastTs = ts;
   G.time += dt;
   G.buttons = [];
@@ -494,17 +936,39 @@ function frame(ts) {
   if (G.alertCalloutCd > 0) G.alertCalloutCd -= dt;
   if (G.lockedMsgCd > 0) G.lockedMsgCd -= dt;
 
+  for (const toast of G.toasts) toast.t += dt;
+  G.toasts = G.toasts.filter((t) => t.t < t.dur);
+
   if (G.screen === 'card') {
     G.cardT += dt;
     updateParticles(G, dt);
     if (G.cardT >= 3.4) descend();
+  } else if (G.screen === 'play' && !G.paused && G.shrineModal) {
+    // The dilemma freezes the maze; only particles drift behind the modal.
+    updateParticles(G, dt);
   } else if (G.screen === 'play' && !G.paused) {
     G.levelTime += dt;
     if (G.compassT > 0) G.compassT -= dt;
     if (G.compassCd > 0) G.compassCd -= dt;
+    if (G.smokeT > 0) {
+      G.smokeT -= dt;
+      if (Math.random() < dt * 18) {
+        burst(G, G.player.px, G.player.py, 1, '#c9d6ea', 0.7, 0.7, 3.2);
+      }
+    }
+    if (G.echoT > 0) G.echoT -= dt;
+    for (const k of Object.keys(G.toolCd)) {
+      if (G.toolCd[k] > 0) G.toolCd[k] -= dt;
+    }
+    for (const slick of G.slicks) slick.t -= dt;
+    G.slicks = G.slicks.filter((s) => s.t > 0);
     for (const trap of G.maze.traps) if (trap.cooldown > 0) trap.cooldown -= dt;
     updatePlayer(G, dt, heldDir());
-    if (G.screen === 'play') updateSentries(G, dt);
+    if (G.screen === 'play' && !G.shrineModal) {
+      updateSentries(G, dt);
+      updateRival(dt);
+      updateStreak(dt);
+    }
     updateCamera(dt);
     updateParticles(G, dt);
   } else if (G.screen === 'clear') {
@@ -521,6 +985,8 @@ function frame(ts) {
     }
   }
 
+  ctx.fillStyle = '#070912';
+  ctx.fillRect(0, 0, 1280, 720);
   if (G.screen === 'title') drawTitle(ctx, G);
   else if (G.screen === 'results') drawResults(ctx, G);
   else {
@@ -542,8 +1008,30 @@ function stageBase(levelIndex, seed) {
   G.stunnedTotal = 0; G.wallsBrokenTotal = 0;
   G.fullLog = [];
   G.paused = false;
+  resetRunSystems();
   loadLevel(levelIndex, seed);
   G.screen = 'play';
+}
+
+// Give the staged keeper a believable run history: charms carried, medals
+// earned, tool charges spent down a little.
+function stageHistory({ charms = [], medals = [], nearMisses = 0, bossStuns = 0, shrines = 0, bestStreak = 0 }) {
+  G.charms = [...charms];
+  G.medals = [...medals];
+  G.nearMissTotal = nearMisses;
+  G.bossStuns = bossStuns;
+  G.shrineChoices = shrines;
+  G.bestStreak = bestStreak;
+  G.toolCharges = { leap: 2, smoke: 2, echo: 2, slick: 3 };
+  G.crumbsDroppedTotal = 9;
+}
+
+function placeSentry(s, cell, state, dir = 'E') {
+  if (!s || !cell) return;
+  Object.assign(s, {
+    cx: cell.x, cy: cell.y, tx: cell.x, ty: cell.y,
+    px: cell.x, py: cell.y, state, dir, path: [], stunT: 0,
+  });
 }
 
 function placePlayer(cell, facing = 'E') {
@@ -574,181 +1062,250 @@ function prewarm(seconds = 2.6) {
   }
 }
 
-function stageCover(seed = 1411) {
-  stageBase(2, seed); // Level 3 — The Bell Vault (Ember Halls)
+function dirBetween(a, b) {
+  if (!a || !b) return 'E';
+  return b.x > a.x ? 'E' : b.x < a.x ? 'W' : b.y > a.y ? 'S' : 'N';
+}
+
+function stageCover(seed = 2336118) {
+  stageBase(11, seed); // Level 12 — Bellkeeper's Deep (Flooded Crypt boss)
   const maze = G.maze;
   const path = findPath(maze, maze.start.x, maze.start.y, maze.exit.x, maze.exit.y);
-  const playerCell = path[Math.max(0, path.length - 7)];
-  // both keys earned, exit open
+  const at = (back) => path[Math.max(0, path.length - 1 - back)];
+  const playerCell = at(6);
   maze.keys.forEach((k) => { k.taken = true; });
   G.keysGot = maze.keys.length;
   G.exitOpen = true;
   collectSomeGems(0.62);
-  placePlayer(playerCell, 'E');
-  revealPath(path.slice(0, path.length - 5), 2.3);
-  revealAround(maze.exit.x, maze.exit.y, 3.0);
-  // warden chasing two cells behind, another closing from the side
-  const behind = path[Math.max(0, path.length - 11)];
+  placePlayer(playerCell, dirBetween(playerCell, at(5)));
+  G.pathTrail = path.slice(0, path.length - 6).map((c) => ({ ...c }));
+  revealPath(path, 3.9);
+  for (const k of maze.keys) revealAround(k.x, k.y, 3.4);
+  for (const sh of maze.shrines) revealAround(sh.x, sh.y, 3.4);
+  revealAround(maze.exit.x, maze.exit.y, 3.6);
+  // The Drowned Bellkeeper close behind, guard already cracked once.
+  const boss = G.sentries.find((s) => s.kind === 'boss');
+  placeSentry(boss, at(10), 'hunt', dirBetween(at(10), at(9)));
+  if (boss) { boss.guard = 65; boss.bossPhase = 2; }
+  const stalkers = G.sentries.filter((s) => s.kind === 'stalker');
+  placeSentry(stalkers[0], at(14), 'hunt', dirBetween(at(14), at(13)));
+  placeSentry(stalkers[1], at(18), 'hunt', dirBetween(at(18), at(17)));
   const wardens = G.sentries.filter((s) => s.kind === 'warden');
   if (wardens[0]) {
     Object.assign(wardens[0], {
-      cx: behind.x, cy: behind.y, tx: behind.x, ty: behind.y,
-      px: behind.x, py: behind.y, state: 'chase', dir: 'E', path: [],
+      px: playerCell.x - 6.2, py: playerCell.y - 3.1,
+      cx: playerCell.x - 6, cy: playerCell.y - 3,
+      tx: playerCell.x - 6, ty: playerCell.y - 3, dir: 'E', stunT: 0, state: 'chase',
     });
   }
   if (wardens[1]) {
-    const side = path[Math.max(0, path.length - 15)];
     Object.assign(wardens[1], {
-      cx: side.x, cy: side.y, tx: side.x, ty: side.y,
-      px: side.x, py: side.y, state: 'chase', dir: 'E', path: [],
+      px: playerCell.x + 6.8, py: playerCell.y + 3.2,
+      cx: playerCell.x + 7, cy: playerCell.y + 3,
+      tx: playerCell.x + 7, ty: playerCell.y + 3, dir: 'W', stunT: 0, state: 'chase',
     });
   }
-  // breadcrumb trail along the route walked
-  G.breadcrumbs = path.filter((_, i) => i % 4 === 2).slice(-7).map((c) => ({ x: c.x, y: c.y }));
-  G.crumbsLeft = 7;
-  G.oil = 78; G.lives = 3; G.score = 4250;
-  G.levelTime = 84; G.moves = 96;
-  G.log = [
-    { t: '0:31', text: 'Brass Key found (1/2)' },
-    { t: '0:52', text: 'Warden spotted you' },
-    { t: '1:08', text: 'Silver Key found (2/2)' },
-    { t: '1:08', text: 'Exit portal open' },
-    { t: '1:19', text: 'Compass pulse' },
-    { t: '1:24', text: 'Warden is closing in' },
-  ];
-  updateObjectives();
-  snapCamera();
-  burst(G, maze.exit.x, maze.exit.y, 26, '#ffd76a', 2.6, 1.1);
-  prewarm();
-  showCallout('EXIT OPEN!', 'The golden portal is open — run!', '#ffd76a', 3);
-  G.callout.t = 0.55;
-}
-
-function stageCrystal(seed = 7165) {
-  stageBase(6, seed); // Level 7 — Crystal Deep
-  const maze = G.maze;
-  const keyPath = findPath(maze, maze.start.x, maze.start.y, maze.keys[1].x, maze.keys[1].y);
-  const playerCell = keyPath[Math.max(0, keyPath.length - 6)];
-  maze.keys[0].taken = true;
-  G.keysGot = 1;
-  collectSomeGems(0.5);
-  placePlayer(playerCell, 'E');
-  revealPath(keyPath.slice(0, keyPath.length - 4));
-  revealAround(maze.keys[1].x, maze.keys[1].y, 3);
-  // compass pointing at the remaining key
-  G.compassT = 2.6;
-  G.compassCd = 8;
-  G.compassTarget = maze.keys[1];
-  G.breadcrumbs = keyPath.filter((_, i) => i % 3 === 1).slice(-8).map((c) => ({ x: c.x, y: c.y }));
+  const wraiths = G.sentries.filter((s) => s.kind === 'wraith');
+  if (wraiths[0]) {
+    Object.assign(wraiths[0], {
+      px: playerCell.x - 5.6, py: playerCell.y + 2.7,
+      cx: playerCell.x - 6, cy: playerCell.y + 3,
+      tx: playerCell.x - 6, ty: playerCell.y + 3, dir: 'E', stunT: 0,
+    });
+  }
+  for (const sh of maze.shrines) sh.used = true; // bargains already struck
+  // Ghost rival Wren a few cells ahead, racing for the same gate.
+  if (G.rival) {
+    const rivalIdx = Math.max(0, path.length - 4);
+    G.rival.dist = rivalIdx;
+    G.rival.px = path[rivalIdx].x;
+    G.rival.py = path[rivalIdx].y;
+    G.rival.dir = dirBetween(path[rivalIdx], path[rivalIdx + 1]);
+    G.rival.progress = rivalIdx / Math.max(1, path.length - 1);
+  }
+  G.playerProgress = 0.86;
+  G.breadcrumbs = path.filter((_, i) => i % 4 === 2).slice(-8).map((c) => ({ x: c.x, y: c.y }));
   G.crumbsLeft = 6;
-  // stalker behind, wraith drifting in through the wall ahead-side
-  const stalker = G.sentries.find((s) => s.kind === 'stalker');
-  if (stalker) {
-    const behind = keyPath[Math.max(0, keyPath.length - 12)];
-    Object.assign(stalker, {
-      cx: behind.x, cy: behind.y, tx: behind.x, ty: behind.y,
-      px: behind.x, py: behind.y, state: 'hunt', dir: 'E', path: [],
-    });
-  }
-  const wraith = G.sentries.find((s) => s.kind === 'wraith');
-  if (wraith) {
-    Object.assign(wraith, {
-      px: playerCell.x + 2.6, py: playerCell.y - 2.2,
-      cx: playerCell.x + 3, cy: playerCell.y - 2,
-      tx: playerCell.x + 3, ty: playerCell.y - 2, dir: 'W',
-    });
-  }
-  const warden = G.sentries.find((s) => s.kind === 'warden');
-  if (warden) {
-    const spot = keyPath[Math.max(0, keyPath.length - 15)];
-    Object.assign(warden, {
-      cx: spot.x, cy: spot.y, tx: spot.x, ty: spot.y,
-      px: spot.x, py: spot.y, state: 'patrol', dir: 'E', path: [],
-    });
-  }
-  G.oil = 64; G.lives = 2; G.score = 7860;
-  G.levelTime = 112; G.moves = 143;
-  G.damageThisLevel = true;
+  G.breakerCharges = 2;
+  G.slicks = [{ x: at(8).x, y: at(8).y, t: 12 }];
+  stageHistory({
+    charms: ['swift-wick', 'iron-heart', 'greedy-eye', 'deep-lantern', 'echo-ear', 'lucky-coin'],
+    medals: ['first-light', 'portal-keeper', 'untouched', 'speedrunner', 'boss-stunner', 'close-shave', 'escape-artist', 'charm-collector'],
+    nearMisses: 7, bossStuns: 1, shrines: 4, bestStreak: 6,
+  });
+  G.streakCount = 6;
+  G.oil = 78; G.lives = 4; G.score = 18450;
+  G.levelTime = 44; G.moves = 121;
+  G.objectives[3].done = true;
   G.log = [
-    { t: '0:44', text: 'Brass Key found (1/2)' },
-    { t: '1:02', text: 'Wraith drifted through a wall' },
-    { t: '1:21', text: 'Stalker hit you — 2 lives left' },
-    { t: '1:38', text: 'Lantern flash stunned 1 hunter' },
-    { t: '1:47', text: 'Compass pulse' },
-    { t: '1:52', text: 'Stalker has your scent' },
+    { t: '0:15', text: 'Crystal Key found (3/3)' },
+    { t: '0:21', text: 'Exit portal open' },
+    { t: '0:28', text: 'Boss guard cracked (phase 2)' },
+    { t: '0:34', text: 'Oil slick poured behind you' },
+    { t: '0:40', text: 'Rival Wren is ahead — race!' },
+    { t: '0:44', text: 'Near miss +250' },
   ];
   updateObjectives();
   snapCamera();
+  burst(G, maze.exit.x, maze.exit.y, 34, '#ffd76a', 2.8, 1.2);
+  burst(G, playerCell.x, playerCell.y, 20, '#5ff2d8', 2.2, 0.9);
   prewarm();
-  showCallout('STALKER NEAR!', 'It has your scent — break away', '#ffb3b3', 3);
+  pushToast({
+    title: 'MEDAL — Boss Stunner',
+    sub: 'Flash a boss warden · +150',
+    color: '#ff8a8a', medal: MEDAL_BY_ID['boss-stunner'],
+  });
+  G.toasts[0].t = 0.8;
+  showCallout('NEAR MISS +250', 'Escape streak x6 — the Bellkeeper is right behind you', '#ffb3d9', 3);
   G.callout.t = 0.55;
 }
 
-function stageVoid(seed = 4836) {
-  stageBase(8, seed); // Level 9 — Void Below
+function stageObservatory(seed = 22355350) {
+  stageBase(18, seed); // Level 19 — Telescope Row (Gilded Observatory)
   const maze = G.maze;
-  // stand near a trap cluster so spikes/goo/bell read in frame
-  let playerCell = null;
-  let bestScore = -1;
-  for (const trap of maze.traps) {
-    const near = maze.traps.filter((t) => Math.hypot(t.x - trap.x, t.y - trap.y) <= 5).length;
-    const distStart = Math.abs(trap.x - maze.start.x) + Math.abs(trap.y - maze.start.y);
-    const score = near * 10 + Math.min(distStart, 18);
-    if (score > bestScore) { bestScore = score; playerCell = { x: trap.x, y: trap.y }; }
-  }
-  const path = findPath(maze, maze.start.x, maze.start.y, playerCell.x, playerCell.y) || [playerCell];
+  const keyPath = findPath(maze, maze.start.x, maze.start.y, maze.keys[2].x, maze.keys[2].y);
+  const at = (back) => keyPath[Math.max(0, keyPath.length - 1 - back)];
+  const playerCell = at(5);
   maze.keys[0].taken = true;
   maze.keys[1].taken = true;
   G.keysGot = 2;
-  collectSomeGems(0.68);
-  placePlayer(playerCell, 'E');
-  revealPath(path);
-  revealAround(playerCell.x, playerCell.y, 5.2);
-  revealAround(maze.keys[2].x, maze.keys[2].y, 3);
-  // two hunters caught in the lantern flash, stars circling
-  const hunters = G.sentries.slice(0, 3);
-  const spots = [
-    { x: playerCell.x - 2.6, y: playerCell.y - 1.9 },
-    { x: playerCell.x - 2.4, y: playerCell.y + 1.2 },
-    { x: playerCell.x + 3.4, y: playerCell.y + 2.4 },
-  ];
-  hunters.forEach((s, i) => {
-    Object.assign(s, {
-      px: spots[i].x, py: spots[i].y,
-      cx: Math.round(spots[i].x), cy: Math.round(spots[i].y),
-      tx: Math.round(spots[i].x), ty: Math.round(spots[i].y),
-      stunT: i < 2 ? 3.1 : 0, dir: i === 1 ? 'E' : 'W', path: [],
-      state: s.kind === 'stalker' ? 'hunt' : 'chase',
+  collectSomeGems(0.55);
+  placePlayer(playerCell, dirBetween(playerCell, at(4)));
+  revealPath(keyPath, 3.4);
+  revealAround(maze.keys[2].x, maze.keys[2].y, 3.2);
+  for (const sh of maze.shrines) revealAround(sh.x, sh.y, 3);
+  // Echo Bell reveal + Smoke Veil ghosting + compass arrow, all live.
+  G.echoT = 4.2;
+  G.smokeT = 3.1;
+  G.compassT = 2.6;
+  G.compassCd = 6;
+  G.compassTarget = maze.keys[2];
+  G.breadcrumbs = keyPath.filter((_, i) => i % 3 === 1).slice(-8).map((c) => ({ x: c.x, y: c.y }));
+  G.crumbsLeft = 5;
+  G.slicks = [{ x: at(7).x, y: at(7).y, t: 11 }];
+  const stalkers = G.sentries.filter((s) => s.kind === 'stalker');
+  placeSentry(stalkers[0], at(10), 'hunt', dirBetween(at(10), at(9)));
+  placeSentry(stalkers[1], at(15), 'hunt', dirBetween(at(15), at(14)));
+  const wraiths = G.sentries.filter((s) => s.kind === 'wraith');
+  if (wraiths[0]) {
+    Object.assign(wraiths[0], {
+      px: playerCell.x + 2.7, py: playerCell.y - 2.3,
+      cx: playerCell.x + 3, cy: playerCell.y - 2,
+      tx: playerCell.x + 3, ty: playerCell.y - 2, dir: 'W', stunT: 0,
     });
+  }
+  if (wraiths[1]) {
+    Object.assign(wraiths[1], {
+      px: playerCell.x - 3.4, py: playerCell.y + 2.6,
+      cx: playerCell.x - 3, cy: playerCell.y + 3,
+      tx: playerCell.x - 3, ty: playerCell.y + 3, dir: 'E', stunT: 0,
+    });
+  }
+  const wardens = G.sentries.filter((s) => s.kind === 'warden');
+  placeSentry(wardens[0], at(19), 'patrol', dirBetween(at(19), at(18)));
+  // Smoke means hunters prowl where the keeper vanished, not at the keeper.
+  for (const s of G.sentries) s.lastKnown = { x: at(9).x, y: at(9).y };
+  if (G.rival) {
+    G.rival.progress = 0.62;
+    G.rival.dist = Math.floor(G.rival.path.length * 0.62);
+    const rp = G.rival.path[Math.min(G.rival.path.length - 1, G.rival.dist)];
+    G.rival.px = rp.x; G.rival.py = rp.y;
+  }
+  G.playerProgress = 0.58;
+  stageHistory({
+    charms: ['swift-wick', 'greedy-eye', 'soft-boots', 'echo-ear', 'thorn-charm', 'quiet-step', 'golden-touch'],
+    medals: ['first-light', 'portal-keeper', 'speedrunner', 'gem-hoarder', 'boss-stunner', 'close-shave', 'flash-master', 'breacher', 'toolbox', 'charm-collector'],
+    nearMisses: 9, bossStuns: 3, shrines: 6, bestStreak: 7,
   });
-  G.breadcrumbs = path.filter((_, i) => i % 4 === 1).slice(-6).map((c) => ({ x: c.x, y: c.y }));
-  G.crumbsLeft = 4;
-  G.breakerCharges = 1;
-  G.oil = 17; G.lives = 3; G.score = 11240;
-  G.levelTime = 156; G.moves = 201;
+  G.streakCount = 3;
+  G.oil = 64; G.lives = 3; G.score = 24780;
+  G.levelTime = 49; G.moves = 141;
+  G.damageThisLevel = true;
   G.log = [
-    { t: '1:12', text: 'Silver Key found (2/3)' },
-    { t: '1:47', text: 'Alarm bell rung — hunters coming' },
-    { t: '2:05', text: 'Wall smashed open' },
-    { t: '2:21', text: 'Lantern oil low' },
-    { t: '2:33', text: 'Lantern flash stunned 2 hunters' },
-    { t: '2:36', text: 'Crystal Key still hidden' },
+    { t: '0:14', text: 'Silver Key found (2/3)' },
+    { t: '0:22', text: 'Wraith drifted through a wall' },
+    { t: '0:31', text: 'Echo bell rung — map lit' },
+    { t: '0:38', text: 'Smoke veil — hunters blinded' },
+    { t: '0:44', text: 'Compass pulse' },
+    { t: '0:49', text: 'Crystal Key echoing nearby' },
   ];
   updateObjectives();
   snapCamera();
-  ringFx(G, playerCell.x, playerCell.y, 3.6, '#ffe9a8');
-  burst(G, playerCell.x, playerCell.y, 34, '#ffe9a8', 3.6, 0.9);
-  G.flashFx = 0.32;
-  prewarm(1.1);
-  G.flashFx = 0.30; // keep the flash glow in frame
-  showCallout('OIL LOW!', 'Find a brazier or an oil flask', '#ffb347', 3);
+  ringFx(G, playerCell.x, playerCell.y, 4.6, '#7fe8ff');
+  burst(G, playerCell.x, playerCell.y, 24, '#c9d6ea', 2, 0.9, 3.2);
+  prewarm();
+  pushToast({
+    title: 'MEDAL — Full Toolbox',
+    sub: 'Use all 8 tools in a run · +150',
+    color: '#7fe8ff', medal: MEDAL_BY_ID.toolbox,
+  });
+  G.toasts[0].t = 0.8;
+  showCallout('ECHO BELL!', 'Keys, traps and shrines lit — smoke hides you', '#7fe8ff', 3);
   G.callout.t = 0.55;
 }
 
-function stageResults() {
-  stageBase(9, 7817); // Level 10 — Lanternfall, for THE ESCAPE map
+function stageShrine(seed = 15851) {
+  stageBase(14, seed); // Level 15 — Prism Shrine (Crystal Deep)
   const maze = G.maze;
-  // trace an honest route: start -> each key -> exit, with the walked cells
+  const shrine = maze.shrines[0];
+  const path = findPath(maze, maze.start.x, maze.start.y, shrine.x, shrine.y) || [shrine];
+  const at = (back) => path[Math.max(0, path.length - 1 - back)];
+  maze.keys[0].taken = true;
+  maze.keys[1].taken = true;
+  G.keysGot = 2;
+  collectSomeGems(0.6);
+  placePlayer(shrine, 'E');
+  revealPath(path, 3.0);
+  revealAround(shrine.x, shrine.y, 5.4);
+  revealAround(maze.keys[2].x, maze.keys[2].y, 3);
+  // Hunters frozen mid-prowl around the shrine, visible behind the modal.
+  const stalkers = G.sentries.filter((s) => s.kind === 'stalker');
+  placeSentry(stalkers[0], at(6), 'hunt', dirBetween(at(6), at(5)));
+  const wardens = G.sentries.filter((s) => s.kind === 'warden');
+  placeSentry(wardens[0], at(10), 'chase', dirBetween(at(10), at(9)));
+  const wraiths = G.sentries.filter((s) => s.kind === 'wraith');
+  if (wraiths[0]) {
+    Object.assign(wraiths[0], {
+      px: shrine.x + 3.6, py: shrine.y - 2.8,
+      cx: shrine.x + 4, cy: shrine.y - 3,
+      tx: shrine.x + 4, ty: shrine.y - 3, dir: 'W', stunT: 0,
+    });
+  }
+  G.breadcrumbs = path.filter((_, i) => i % 4 === 1).slice(-7).map((c) => ({ x: c.x, y: c.y }));
+  G.crumbsLeft = 7;
+  G.breakerCharges = 3;
+  stageHistory({
+    charms: ['iron-heart', 'deep-lantern', 'second-wind', 'miser-knot', 'thorn-charm', 'lucky-coin'],
+    medals: ['first-light', 'portal-keeper', 'untouched', 'gem-hoarder', 'boss-stunner', 'close-shave', 'escape-artist', 'charm-collector', 'shrine-devotee'],
+    nearMisses: 6, bossStuns: 2, shrines: 5, bestStreak: 5,
+  });
+  G.streakCount = 2;
+  G.oil = 84; G.lives = 3; G.score = 19860;
+  G.levelTime = 63; G.moves = 176;
+  G.log = [
+    { t: '0:16', text: 'Silver Key found (2/3)' },
+    { t: '0:27', text: 'Charm found: Thorn Charm' },
+    { t: '0:36', text: 'Wraith drifted through a wall' },
+    { t: '0:47', text: 'Lantern flash stunned 2 hunters' },
+    { t: '0:55', text: 'Near miss +250' },
+    { t: '1:03', text: 'A shrine offers a bargain' },
+  ];
+  updateObjectives();
+  snapCamera();
+  burst(G, shrine.x, shrine.y - 0.4, 34, '#b18cff', 2.6, 1);
+  ringFx(G, shrine.x, shrine.y, 2.2, '#b18cff');
+  prewarm();
+  // The dilemma modal itself, over the live frozen maze.
+  shrine.used = true;
+  G.shrineModal = {
+    shrine,
+    dilemma: dilemmaFor(maze.seed + shrine.x * 7 + shrine.y * 13, G.levelIndex),
+  };
+}
+
+function stageResults() {
+  stageBase(23, 7817); // Level 24 — Lanternfall, for THE ESCAPE map
+  const maze = G.maze;
   const trail = [{ ...maze.start }];
   let cursor = maze.start;
   for (const key of [...maze.keys, maze.exit]) {
@@ -760,38 +1317,49 @@ function stageResults() {
   maze.keys.forEach((k) => { k.taken = true; });
   G.keysGot = maze.keys.length;
   G.exitOpen = true;
-  G.score = 15230;
-  G.best = 12840;
-  G.levelsCleared = 10;
-  G.totalTime = 877; G.totalMoves = 1842; G.totalGems = 164;
-  G.totalKeys = 22; G.damageTaken = 3;
-  G.stunnedTotal = 17; G.wallsBrokenTotal = 6;
+  G.score = 34280;
+  G.best = 29140;
+  G.levelsCleared = 24;
+  G.totalTime = 2146; G.totalMoves = 4318; G.totalGems = 412;
+  G.totalKeys = 61; G.damageTaken = 5;
+  G.stunnedTotal = 48; G.wallsBrokenTotal = 11;
+  stageHistory({
+    charms: ['swift-wick', 'iron-heart', 'greedy-eye', 'deep-lantern', 'soft-boots',
+      'second-wind', 'miser-knot', 'echo-ear', 'thorn-charm'],
+    medals: ['first-light', 'portal-keeper', 'untouched', 'speedrunner', 'gem-hoarder',
+      'boss-stunner', 'boss-banisher', 'close-shave', 'escape-artist', 'flash-master',
+      'breacher', 'toolbox', 'charm-collector'],
+    nearMisses: 14, bossStuns: 9, shrines: 11, bestStreak: 8,
+  });
+  G.zoneTimes = [286, 324, 371, 358, 392, 415];
   G.fullLog = [
-    { t: '0:31', text: 'L1 Brass Key found (1/1)' },
-    { t: '1:04', text: 'L1 Level cleared +940 (no damage)' },
-    { t: '2:18', text: 'L3 Exit portal open' },
-    { t: '3:02', text: 'L3 Warden hit you — 2 lives left' },
-    { t: '4:47', text: 'L5 Stalker has your scent' },
-    { t: '5:31', text: 'L5 Lantern flash stunned 2 hunters' },
-    { t: '7:09', text: 'L7 Wraith drifted through a wall' },
-    { t: '8:26', text: 'L8 Wall smashed open' },
-    { t: '10:14', text: 'L9 Alarm bell rung — hunters coming' },
-    { t: '11:58', text: 'L9 Level cleared +1,120 (beat par)' },
-    { t: '13:41', text: 'L10 Crystal Key found (3/3)' },
-    { t: '14:37', text: 'L10 Escaped the labyrinth' },
+    { t: '4:12', text: 'L4 Boss banished: Cinder Tyrant' },
+    { t: '9:03', text: 'L8 Medal earned: Escape Artist' },
+    { t: '13:47', text: 'L12 Near miss +375' },
+    { t: '18:22', text: 'L16 Shrine choice: a random charm' },
+    { t: '23:15', text: 'L19 Echo bell rung — map lit' },
+    { t: '27:40', text: 'L21 Ghost rival beaten +400' },
+    { t: '32:08', text: 'L24 Crystal Key found (3/3)' },
+    { t: '35:46', text: 'L24 Escaped the labyrinth' },
   ];
   G.results = {
-    escaped: true, grade: 'S', score: 15230, newBest: true,
-    time: 877, moves: 1842, gems: 164, keys: 22, damage: 3,
-    levelsCleared: 10, stunned: 17, wallsBroken: 6,
+    escaped: true, grade: 'S', score: 34280, newBest: true,
+    time: 2146, moves: 4318, gems: 412, keys: 61, damage: 5,
+    levelsCleared: 24, stunned: 48, wallsBroken: 11,
+    medals: [...G.medals], charms: [...G.charms],
+    bossStuns: 9, nearMisses: 14, shrineChoices: 11, bestStreak: 8,
+    zoneTimes: [...G.zoneTimes],
   };
   G.screen = 'results';
 }
 
-const STAGES = { cover: stageCover, crystal: stageCrystal, void: stageVoid, results: stageResults };
+const STAGES = {
+  cover: stageCover, observatory: stageObservatory,
+  shrine: stageShrine, results: stageResults,
+};
 window.__stage = (name, seed) => { if (STAGES[name]) STAGES[name](seed); };
 window.__game = G;
-window.__lanternfall = { G, startRun, loadLevel, TOOLS };
+window.__lanternfall = { G, startRun, loadLevel, TOOLS, chooseShrine, awardMedal, grantCharm };
 
 const shotParam = new URLSearchParams(window.location.search).get('shot');
 if (shotParam && STAGES[shotParam]) STAGES[shotParam]();

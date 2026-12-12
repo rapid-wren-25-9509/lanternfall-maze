@@ -99,13 +99,23 @@ export const sfx = {
       tone(f, 0.6, { type: 'triangle', gain: 0.16, delay: i * 0.16 }));
   },
   click() { tone(740, 0.07, { type: 'triangle', gain: 0.10 }); },
+  medal() { [1046, 1318, 1568].forEach((f, i) => tone(f, 0.3, { type: 'triangle', gain: 0.13, delay: i * 0.07 })); },
+  charm() { [784, 988, 1174, 1568].forEach((f, i) => tone(f, 0.4, { gain: 0.12, delay: i * 0.09 })); },
+  shrine() { tone(196, 1.1, { type: 'sine', gain: 0.18 }); tone(294, 1.1, { gain: 0.10, delay: 0.08 }); noise(0.7, { gain: 0.03, lowpass: 2400 }); },
+  leap() { noise(0.28, { gain: 0.10, lowpass: 1600, sweepTo: 4200 }); tone(520, 0.22, { gain: 0.06, slideTo: 880 }); },
+  smoke() { noise(0.6, { gain: 0.14, lowpass: 900, sweepTo: 240 }); },
+  echo() { tone(1568, 0.9, { gain: 0.13 }); tone(2093, 0.8, { gain: 0.07, delay: 0.05 }); tone(1568, 0.7, { gain: 0.06, delay: 0.4 }); },
+  slick() { tone(300, 0.3, { gain: 0.10, slideTo: 120 }); noise(0.2, { gain: 0.06, lowpass: 700 }); },
+  boss() { tone(55, 1.0, { type: 'sawtooth', gain: 0.20, slideTo: 41 }); tone(82.5, 0.9, { type: 'square', gain: 0.08, delay: 0.1 }); noise(0.8, { gain: 0.08, lowpass: 260 }); },
+  nearMiss() { tone(1318, 0.14, { gain: 0.11 }); tone(1760, 0.2, { gain: 0.11, delay: 0.07 }); },
+  rival() { [659, 587, 659].forEach((f, i) => tone(f, 0.22, { type: 'triangle', gain: 0.10, delay: i * 0.11 })); },
 };
 
 // A low two-oscillator drone whose pitch darkens as the keeper descends.
 export function startAmbience(zoneIndex) {
   if (!ctx) return;
   stopAmbience();
-  const base = [55, 49, 43.65, 36.71][zoneIndex] || 49;
+  const base = [55, 49, 46.25, 43.65, 41.2, 36.71][zoneIndex] || 49;
   const g = ctx.createGain();
   g.gain.value = 0;
   g.gain.linearRampToValueAtTime(0.055, ctx.currentTime + 2.5);

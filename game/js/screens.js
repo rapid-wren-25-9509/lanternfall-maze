@@ -1,13 +1,19 @@
-// Screens: the title, the between-level descent card, and the results
-// screen with grade medal, stat grid, run log and THE ESCAPE path map.
+// Screens: the title (eight tools, six zones), the between-level descent
+// card with boss/rival warnings, and the results screen v2 — grade medal,
+// twelve stat cells, charms row, THE ESCAPE path map, the eighteen-medal
+// wall, per-zone time bars, and WHAT HAPPENED run log.
 
 import { ZONES, LEVELS, formatTime, formatScore } from './config.js';
 import {
   FONTS, drawPanel, panelHeader, roundRect, drawPill,
-  drawKeeper, drawWarden, drawStalker, drawWraith,
+  drawKeeper, drawWarden, drawStalker, drawWraith, drawBoss,
   drawLanternIcon, drawGemIcon, drawKeyIcon, drawHeartIcon, drawToolIcon,
+  drawCharmIcon, drawMedalIcon,
 } from './render.js';
 import { TOOLS } from './player.js';
+import { CHARM_BY_ID } from './charms.js';
+import { MEDALS } from './medals.js';
+import { bossForZone } from './bosses.js';
 
 export function drawButton(ctx, G, x, y, w, h, label, action, primary = false) {
   const hover = G.mouse.x >= x && G.mouse.x <= x + w && G.mouse.y >= y && G.mouse.y <= y + h;
@@ -36,6 +42,12 @@ export function drawButton(ctx, G, x, y, w, h, label, action, primary = false) {
   ctx.restore();
 }
 
+function truncate(ctx, text, maxW) {
+  let t = text;
+  while (t.length > 3 && ctx.measureText(t).width > maxW) t = t.slice(0, -2);
+  return t === text ? t : `${t.trimEnd()}…`;
+}
+
 // Stylised labyrinth emblem: concentric broken rings with a golden path.
 function drawLabyrinthEmblem(ctx, cx, cy, radius, time) {
   ctx.save();
@@ -50,7 +62,6 @@ function drawLabyrinthEmblem(ctx, cx, cy, radius, time) {
     ctx.arc(0, 0, r, gapAt + 0.42, gapAt + Math.PI * 2 - 0.42);
     ctx.stroke();
   }
-  // golden thread spiralling to the heart
   ctx.strokeStyle = 'rgba(255,215,106,0.9)';
   ctx.lineWidth = 3;
   ctx.setLineDash([7, 6]);
@@ -82,7 +93,6 @@ export function drawTitle(ctx, G) {
 
   drawLabyrinthEmblem(ctx, 356, 352, 272, G.time);
 
-  // title block
   ctx.save();
   ctx.textAlign = 'center';
   ctx.font = FONTS.title;
@@ -100,7 +110,6 @@ export function drawTitle(ctx, G) {
   ctx.save(); ctx.translate(356, 182); ctx.rotate(Math.PI / 4); ctx.fillRect(-5, -5, 10, 10); ctx.restore();
   ctx.restore();
 
-  // the keeper at the heart of the labyrinth, hunters closing in
   drawKeeper(ctx, 356, 372, 2.5, {
     facing: 'E', bob: Math.sin(G.time * 2.2) * 3, time: G.time,
     lanternSwing: G.time * 1.6,
@@ -110,29 +119,29 @@ export function drawTitle(ctx, G) {
   drawPill(ctx, 148, 352, 'WARDEN', { bg: 'rgba(74,16,24,0.88)', fg: '#ffb3b3' });
   drawStalker(ctx, 566, 292, 1.7, { facing: 'W', time: G.time + 2 });
   drawPill(ctx, 566, 344, 'STALKER', { bg: 'rgba(74,16,24,0.88)', fg: '#ffb3b3' });
-  drawWraith(ctx, 540, 486, 1.55, { time: G.time + 4 });
-  drawPill(ctx, 540, 544, 'WRAITH', { bg: 'rgba(20,40,74,0.88)', fg: '#aee6ff' });
+  drawBoss(ctx, 540, 478, 1.05, bossForZone(2), { facing: 'W', time: G.time, phase: 2 });
+  drawPill(ctx, 540, 548, 'DROWNED BELLKEEPER', { bg: 'rgba(74,16,24,0.9)', fg: '#ffd7d7' });
   drawKeyIcon(ctx, 168, 492, 17, '#ffb347');
   drawPill(ctx, 168, 528, 'FIND THE KEYS');
   drawGemIcon(ctx, 262, 540, 13, '#6ee7ff');
   drawGemIcon(ctx, 452, 548, 11, '#c99aff');
 
-  // right column: how to play + the descent + tools
   const px = 716, pw = 548;
-  drawPanel(ctx, px, 36, pw, 252, '#e8c87a');
-  panelHeader(ctx, px + 22, 62, pw - 44, 'HOW TO PLAY', '#ffe9a8');
+  drawPanel(ctx, px, 30, pw, 218, '#e8c87a');
+  panelHeader(ctx, px + 22, 54, pw - 44, 'HOW TO PLAY', '#ffe9a8');
   const howLines = [
     ['Move', 'WASD / Arrow keys — turns are buffered, reverse is instant'],
     ['Goal', 'Find every key, unlock the golden exit portal, escape'],
     ['Lantern', 'Oil burns as you walk. Braziers and flasks refill it'],
     ['Map', 'The labyrinth map inks in as you explore — trust it'],
     ['Danger', 'Wardens patrol, stalkers hunt by scent, wraiths ignore walls'],
-    ['Wrong turns', 'Dead ends hide spikes, goo and alarm bells. And treasure'],
+    ['Shrines', 'Blessing or curse? Charms hide in dead ends. Choose well'],
+    ['Bosses', 'Six boss wardens hold the gates. Flash them. Beat the rival'],
   ];
   ctx.save();
   ctx.textAlign = 'left';
   howLines.forEach(([label, text], i) => {
-    const y = 94 + i * 31;
+    const y = 82 + i * 26;
     ctx.font = FONTS.hud;
     ctx.fillStyle = '#ffd76a';
     ctx.fillText(label, px + 22, y);
@@ -142,73 +151,72 @@ export function drawTitle(ctx, G) {
   });
   ctx.restore();
 
-  drawPanel(ctx, px, 302, pw, 150, '#e8c87a');
-  panelHeader(ctx, px + 22, 328, pw - 44, 'TOOLS THAT CHANGE THE ROUTE', '#ffe9a8');
+  drawPanel(ctx, px, 258, pw, 196, '#e8c87a');
+  panelHeader(ctx, px + 22, 282, pw - 44, 'EIGHT TOOLS THAT CHANGE THE ROUTE', '#ffe9a8');
   TOOLS.forEach((tool, i) => {
-    const tx = px + 22 + i * 132;
+    const tx = px + 22 + (i % 4) * 132;
+    const ty = 294 + Math.floor(i / 4) * 80;
     ctx.save();
     ctx.fillStyle = 'rgba(255,255,255,0.045)';
-    roundRect(ctx, tx, 344, 122, 88, 8);
+    roundRect(ctx, tx, ty, 122, 72, 8);
     ctx.fill();
     ctx.strokeStyle = 'rgba(201,164,92,0.4)';
     ctx.lineWidth = 1;
-    roundRect(ctx, tx, 344, 122, 88, 8);
+    roundRect(ctx, tx, ty, 122, 72, 8);
     ctx.stroke();
     ctx.restore();
-    drawToolIcon(ctx, tool.id, tx + 61, 374, 17);
+    drawToolIcon(ctx, tool.id, tx + 61, ty + 23, 14);
     ctx.save();
     ctx.textAlign = 'center';
     ctx.font = FONTS.hudSmall;
     ctx.fillStyle = '#f2e7c9';
-    ctx.fillText(tool.name, tx + 61, 406);
+    ctx.fillText(tool.name, tx + 61, ty + 50);
     ctx.font = FONTS.tiny;
     ctx.fillStyle = 'rgba(200,190,160,0.9)';
-    ctx.fillText(tool.key, tx + 61, 422);
+    ctx.fillText(tool.key, tx + 61, ty + 64);
     ctx.restore();
   });
 
-  drawPanel(ctx, px, 466, pw, 118, '#e8c87a');
-  panelHeader(ctx, px + 22, 492, pw - 44, 'THE DESCENT — 10 LEVELS, 4 ZONES', '#ffe9a8');
+  drawPanel(ctx, px, 464, pw, 118, '#e8c87a');
+  panelHeader(ctx, px + 22, 488, pw - 44, 'THE DESCENT — 24 LEVELS, 6 ZONES, 6 BOSSES', '#ffe9a8');
   ZONES.forEach((z, zi) => {
-    const zx = px + 22 + zi * 132;
-    const count = LEVELS.filter((l) => l.zone === zi).length;
+    const zx = px + 22 + (zi % 3) * 176;
+    const zy = 500 + Math.floor(zi / 3) * 40;
     ctx.save();
     ctx.fillStyle = z.wallTop;
-    roundRect(ctx, zx, 508, 122, 30, 6);
+    roundRect(ctx, zx, zy, 166, 34, 6);
     ctx.fill();
     ctx.fillStyle = z.accent;
-    ctx.fillRect(zx, 508, 122, 4);
+    ctx.fillRect(zx, zy, 166, 4);
     ctx.font = FONTS.hudSmall;
     ctx.fillStyle = '#ffffff';
     ctx.textAlign = 'center';
-    ctx.fillText(z.name, zx + 61, 528);
+    ctx.fillText(z.name, zx + 83, zy + 19);
     ctx.font = FONTS.tiny;
-    ctx.fillStyle = 'rgba(200,190,160,0.9)';
-    ctx.fillText(`${count} LEVELS`, zx + 61, 556);
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.fillText('4 LEVELS · BOSS ♛', zx + 83, zy + 30);
     ctx.restore();
   });
 
-  // start row
-  drawButton(ctx, G, 716, 606, 330, 62, '▶  START THE DESCENT', 'start', true);
+  drawButton(ctx, G, 716, 594, 330, 58, '▶  START THE DESCENT', 'start', true);
   ctx.save();
   ctx.textAlign = 'left';
   ctx.font = FONTS.hud;
   ctx.fillStyle = '#e8ddc9';
-  ctx.fillText(G.best > 0 ? `Best score: ${formatScore(G.best)}` : 'No keeper has escaped yet. Be the first.', 716, 694);
+  ctx.fillText(G.best > 0 ? `Best score: ${formatScore(G.best)}` : 'No keeper has escaped yet. Be the first.', 716, 682);
   ctx.font = FONTS.hudSmall;
   ctx.fillStyle = 'rgba(200,190,160,0.85)';
-  ctx.fillText('or press ENTER', 1076, 638);
+  ctx.fillText('or press ENTER', 1076, 628);
   ctx.restore();
 
-  // feature strip, bottom left
   ctx.save();
   ctx.textAlign = 'center';
   ctx.font = FONTS.hud;
   ctx.fillStyle = 'rgba(232,221,201,0.92)';
-  ctx.fillText('10 levels · 4 zones · 4 tools · a map that fills as you go · every run timed and counted', 356, 638);
+  ctx.fillText('24 levels · 6 zones · 6 bosses · 8 tools · 12 charms · 18 medals', 356, 638);
   ctx.font = FONTS.hudSmall;
   ctx.fillStyle = 'rgba(200,190,160,0.8)';
-  ctx.fillText('Keyboard + mouse · P pause · M mute · headphones recommended', 356, 664);
+  ctx.fillText('Shrine dilemmas · ghost rival · a map that fills as you go · every run timed', 356, 664);
   ctx.restore();
 }
 
@@ -218,54 +226,66 @@ export function drawLevelCard(ctx, G) {
   ctx.save();
   ctx.fillStyle = 'rgba(6,8,18,0.66)';
   ctx.fillRect(0, 0, 1280, 720);
-  const w = 620, h = 330;
+  const w = 640, h = 344;
   const x = (1280 - w) / 2, y = (720 - h) / 2 - 16;
   drawPanel(ctx, x, y, w, h, zone.panelAccent);
   ctx.textAlign = 'center';
   ctx.font = FONTS.hud;
   ctx.fillStyle = zone.accent;
-  ctx.fillText(`LEVEL ${G.levelIndex + 1} OF 10 — ${zone.name.toUpperCase()}`, 640, y + 44);
-  ctx.font = '700 46px Georgia, "Times New Roman", serif';
+  ctx.fillText(`LEVEL ${G.levelIndex + 1} OF 24 — ${zone.name.toUpperCase()}`, 640, y + 42);
+  ctx.font = '700 44px Georgia, "Times New Roman", serif';
   ctx.fillStyle = 'rgba(84,44,8,0.9)';
-  ctx.fillText(G.def.name, 640, y + 99);
+  ctx.fillText(G.def.name, 640, y + 95);
   ctx.fillStyle = '#ffe9a8';
-  ctx.fillText(G.def.name, 640, y + 96);
-  ctx.font = '600 16px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText(G.def.name, 640, y + 92);
+  ctx.font = '600 15px "Segoe UI", system-ui, sans-serif';
   ctx.fillStyle = '#e8ddc9';
-  ctx.fillText(G.def.whatsNew, 640, y + 132);
+  ctx.fillText(G.def.whatsNew, 640, y + 124);
+  if (G.def.boss && G.bossDef) {
+    drawPill(ctx, 640, y + 148, `♛ BOSS GATE — ${G.bossDef.name} · ${G.bossDef.epithet}`, {
+      bg: 'rgba(74,16,24,0.92)', fg: '#ffd7d7', font: FONTS.hudSmall,
+    });
+  } else if (G.def.rival) {
+    drawPill(ctx, 640, y + 148, '☾ GHOST RIVAL WREN RACES YOU TO THE EXIT', {
+      bg: 'rgba(10,44,64,0.92)', fg: '#aee6ff', font: FONTS.hudSmall,
+    });
+  }
 
   const stats = [
     ['MAZE', `${G.maze.w} × ${G.maze.h}`],
     ['KEYS', String(G.maze.keys.length)],
     ['HUNTERS', String(G.sentries.length)],
+    ['SHRINES', String((G.maze.shrines || []).length)],
     ['PAR TIME', formatTime(G.maze.parTime)],
-    ['PAR MOVES', String(G.maze.parMoves)],
   ];
   stats.forEach(([label, value], i) => {
-    const sx = x + 40 + i * 112;
+    const sx = x + 40 + i * 116;
     ctx.save();
     ctx.fillStyle = 'rgba(255,255,255,0.05)';
-    roundRect(ctx, sx, y + 158, 100, 62, 8);
+    roundRect(ctx, sx, y + 170, 104, 60, 8);
     ctx.fill();
     ctx.strokeStyle = 'rgba(201,164,92,0.4)';
     ctx.lineWidth = 1;
-    roundRect(ctx, sx, y + 158, 100, 62, 8);
+    roundRect(ctx, sx, y + 170, 104, 60, 8);
     ctx.stroke();
     ctx.font = FONTS.tiny;
     ctx.fillStyle = 'rgba(200,190,160,0.85)';
-    ctx.fillText(label, sx + 50, y + 178);
+    ctx.fillText(label, sx + 52, y + 190);
     ctx.font = '700 20px "Segoe UI", system-ui, sans-serif';
     ctx.fillStyle = '#f2e7c9';
-    ctx.fillText(value, sx + 50, y + 204);
+    ctx.fillText(value, sx + 52, y + 216);
     ctx.restore();
   });
 
-  drawKeeper(ctx, x + 74, y + 272, 1.15, { facing: 'E', time: G.time, lanternSwing: G.time * 1.6 });
-  drawLanternIcon(ctx, x + w - 74, y + 268, 17);
+  drawKeeper(ctx, x + 74, y + 282, 1.15, { facing: 'E', time: G.time, lanternSwing: G.time * 1.6 });
+  if (G.def.boss && G.bossDef) {
+    drawBoss(ctx, x + w - 78, y + 278, 0.95, G.bossDef, { facing: 'W', time: G.time, phase: 1 });
+  } else {
+    drawLanternIcon(ctx, x + w - 74, y + 278, 17);
+  }
   ctx.font = FONTS.hud;
   ctx.fillStyle = '#ffe9a8';
-  ctx.fillText('Press ENTER or click to descend', 640, y + 272);
-  // auto-descend progress
+  ctx.fillText('Press ENTER or click to descend', 640, y + 282);
   const frac = Math.max(0, Math.min(1, G.cardT / 3.4));
   ctx.fillStyle = 'rgba(255,255,255,0.10)';
   roundRect(ctx, x + 60, y + h - 26, w - 120, 6, 3);
@@ -314,7 +334,6 @@ function drawEscapeMap(ctx, G, box) {
     }
   }
   ctx.stroke();
-  // traced path
   if (G.pathTrail.length > 1) {
     ctx.strokeStyle = 'rgba(255,160,60,0.55)';
     ctx.lineWidth = Math.max(3.4, cs * 0.42);
@@ -337,6 +356,7 @@ function drawEscapeMap(ctx, G, box) {
   };
   mark(maze.start.x, maze.start.y, '#8fe388', Math.max(3.4, cs * 0.34));
   maze.keys.forEach((key, i) => mark(key.x, key.y, G.keyColors[i], Math.max(2.8, cs * 0.28)));
+  for (const sh of maze.shrines || []) mark(sh.x, sh.y, '#b18cff', Math.max(2.8, cs * 0.28));
   const ex = ox + (maze.exit.x + 0.5) * cs, ey = oy + (maze.exit.y + 0.5) * cs;
   const r = Math.max(5, cs * 0.5);
   ctx.fillStyle = '#ffd76a';
@@ -357,75 +377,77 @@ export function drawResults(ctx, G) {
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, 1280, 720);
 
-  // header banner
   ctx.save();
   ctx.textAlign = 'center';
-  ctx.font = '700 50px Georgia, "Times New Roman", serif';
+  ctx.font = '700 48px Georgia, "Times New Roman", serif';
   ctx.fillStyle = 'rgba(40,24,60,0.95)';
-  ctx.fillText(R.escaped ? 'ESCAPED THE LABYRINTH!' : 'THE DARK KEEPS YOU', 640, 78);
+  ctx.fillText(R.escaped ? 'ESCAPED THE LABYRINTH!' : 'THE DARK KEEPS YOU', 640, 66);
   ctx.fillStyle = R.escaped ? '#ffe9a8' : '#e8b3ff';
-  ctx.fillText(R.escaped ? 'ESCAPED THE LABYRINTH!' : 'THE DARK KEEPS YOU', 640, 74);
+  ctx.fillText(R.escaped ? 'ESCAPED THE LABYRINTH!' : 'THE DARK KEEPS YOU', 640, 62);
   ctx.font = FONTS.hud;
   ctx.fillStyle = 'rgba(232,221,201,0.92)';
   ctx.fillText(
     R.escaped
-      ? 'The keeper climbs into dawn light, lantern still burning.'
-      : `The lantern went out on level ${R.levelsCleared + 1}. The maze keeps its secrets.`,
-    640, 102,
+      ? 'Twenty-four gates, six bosses, one lantern still burning.'
+      : `The lantern went out on level ${R.levelsCleared + 1} of 24. The maze keeps its secrets.`,
+    640, 90,
   );
   ctx.restore();
 
-  // left: grade medal + score + stats
-  drawPanel(ctx, 36, 128, 430, 452, '#e8c87a');
-  const medalX = 140, medalY = 238;
+  // Left: grade medal + score + twelve stats + charms row.
+  drawPanel(ctx, 36, 104, 384, 476, '#e8c87a');
+  const medalX = 132, medalY = 212;
   ctx.save();
-  const medalGrad = ctx.createRadialGradient(medalX - 14, medalY - 16, 6, medalX, medalY, 66);
+  const medalGrad = ctx.createRadialGradient(medalX - 13, medalY - 15, 6, medalX, medalY, 60);
   const medalColors = { S: ['#fff3c4', '#e8b84e'], A: ['#ffe9a8', '#d99a35'], B: ['#dfe6f2', '#8fa3c4'], C: ['#f2d7b8', '#b07a45'] };
   const [mc0, mc1] = medalColors[R.grade] || medalColors.C;
   medalGrad.addColorStop(0, mc0);
   medalGrad.addColorStop(1, mc1);
   ctx.fillStyle = '#8e2f26';
   ctx.beginPath();
-  ctx.moveTo(medalX - 26, medalY - 52); ctx.lineTo(medalX - 6, medalY - 34);
-  ctx.lineTo(medalX - 14, medalY - 84); ctx.lineTo(medalX - 38, medalY - 78);
+  ctx.moveTo(medalX - 24, medalY - 48); ctx.lineTo(medalX - 6, medalY - 32);
+  ctx.lineTo(medalX - 13, medalY - 78); ctx.lineTo(medalX - 35, medalY - 72);
   ctx.closePath(); ctx.fill();
   ctx.beginPath();
-  ctx.moveTo(medalX + 26, medalY - 52); ctx.lineTo(medalX + 6, medalY - 34);
-  ctx.lineTo(medalX + 14, medalY - 84); ctx.lineTo(medalX + 38, medalY - 78);
+  ctx.moveTo(medalX + 24, medalY - 48); ctx.lineTo(medalX + 6, medalY - 32);
+  ctx.lineTo(medalX + 13, medalY - 78); ctx.lineTo(medalX + 35, medalY - 72);
   ctx.closePath(); ctx.fill();
-  ctx.beginPath(); ctx.arc(medalX, medalY, 60, 0, Math.PI * 2);
+  ctx.beginPath(); ctx.arc(medalX, medalY, 56, 0, Math.PI * 2);
   ctx.fillStyle = medalGrad; ctx.fill();
   ctx.strokeStyle = 'rgba(84,58,8,0.85)';
   ctx.lineWidth = 3;
   ctx.stroke();
-  ctx.beginPath(); ctx.arc(medalX, medalY, 49, 0, Math.PI * 2);
+  ctx.beginPath(); ctx.arc(medalX, medalY, 46, 0, Math.PI * 2);
   ctx.strokeStyle = 'rgba(84,58,8,0.45)';
   ctx.lineWidth = 1.6;
   ctx.stroke();
-  ctx.font = '700 62px Georgia, "Times New Roman", serif';
+  ctx.font = '700 58px Georgia, "Times New Roman", serif';
   ctx.fillStyle = '#4a3208';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(R.grade, medalX, medalY + 3);
   ctx.font = FONTS.tiny;
   ctx.fillStyle = 'rgba(74,50,8,0.85)';
-  ctx.fillText('GRADE', medalX, medalY + 36);
+  ctx.fillText('GRADE', medalX, medalY + 34);
   ctx.restore();
 
   ctx.save();
   ctx.textAlign = 'left';
   ctx.font = FONTS.tiny;
   ctx.fillStyle = 'rgba(200,190,160,0.85)';
-  ctx.fillText('FINAL SCORE', 232, 196);
-  ctx.font = '700 42px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText('FINAL SCORE', 218, 168);
+  ctx.font = '700 40px "Segoe UI", system-ui, sans-serif';
   ctx.fillStyle = '#ffe9a8';
-  ctx.fillText(formatScore(R.score), 230, 238);
+  ctx.fillText(formatScore(R.score), 216, 208);
   ctx.font = FONTS.hudSmall;
   ctx.fillStyle = R.newBest ? '#8fe388' : 'rgba(200,190,160,0.9)';
-  ctx.fillText(R.newBest ? '★ NEW BEST SCORE ★' : `Best: ${formatScore(G.best)}`, 232, 264);
+  ctx.fillText(R.newBest ? '★ NEW BEST SCORE ★' : `Best: ${formatScore(G.best)}`, 218, 232);
   ctx.font = FONTS.hud;
   ctx.fillStyle = '#e8ddc9';
-  ctx.fillText(R.escaped ? 'All 10 levels escaped' : `${R.levelsCleared} of 10 levels escaped`, 232, 292);
+  ctx.fillText(R.escaped ? 'All 24 levels escaped' : `${R.levelsCleared} of 24 levels escaped`, 218, 258);
+  ctx.font = FONTS.hudSmall;
+  ctx.fillStyle = 'rgba(200,190,160,0.9)';
+  ctx.fillText(`${R.medals.length}/18 medals · ${R.charms.length}/12 charms`, 218, 278);
   ctx.restore();
 
   const statCells = [
@@ -434,73 +456,93 @@ export function drawResults(ctx, G) {
     ['GEMS FOUND', String(R.gems)],
     ['KEYS FOUND', String(R.keys)],
     ['DAMAGE TAKEN', String(R.damage)],
-    ['LEVELS CLEARED', `${R.levelsCleared} / 10`],
+    ['LEVELS', `${R.levelsCleared} / 24`],
+    ['BOSS STUNS', String(R.bossStuns)],
+    ['NEAR MISSES', String(R.nearMisses)],
+    ['SHRINE CHOICES', String(R.shrineChoices)],
+    ['BEST STREAK', `x${R.bestStreak}`],
     ['HUNTERS STUNNED', String(R.stunned)],
     ['WALLS BROKEN', String(R.wallsBroken)],
   ];
   statCells.forEach(([label, value], i) => {
-    const sx = 58 + (i % 4) * 98;
-    const sy = 330 + Math.floor(i / 4) * 86;
+    const sx = 54 + (i % 4) * 90;
+    const sy = 300 + Math.floor(i / 4) * 64;
     ctx.save();
     ctx.fillStyle = 'rgba(255,255,255,0.05)';
-    roundRect(ctx, sx, sy, 90, 74, 8);
+    roundRect(ctx, sx, sy, 84, 56, 8);
     ctx.fill();
     ctx.strokeStyle = 'rgba(201,164,92,0.38)';
     ctx.lineWidth = 1;
-    roundRect(ctx, sx, sy, 90, 74, 8);
+    roundRect(ctx, sx, sy, 84, 56, 8);
     ctx.stroke();
     ctx.textAlign = 'center';
     ctx.font = FONTS.tiny;
     ctx.fillStyle = 'rgba(200,190,160,0.85)';
-    ctx.fillText(label, sx + 45, sy + 20);
-    ctx.font = '700 23px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(truncate(ctx, label, 78), sx + 42, sy + 17);
+    ctx.font = '700 21px "Segoe UI", system-ui, sans-serif';
     ctx.fillStyle = '#f2e7c9';
-    ctx.fillText(value, sx + 45, sy + 52);
+    ctx.fillText(value, sx + 42, sy + 44);
     ctx.restore();
   });
-  drawKeeper(ctx, 110, 540, 1.25, { facing: 'E', time: G.time, lanternSwing: G.time * 1.6 });
-  ctx.save();
-  ctx.font = FONTS.hudSmall;
-  ctx.fillStyle = 'rgba(232,221,201,0.9)';
-  ctx.textAlign = 'left';
-  ctx.fillText('Every wrong turn cost oil, time, or blood.', 158, 534);
-  ctx.fillText('Every key was earned in the dark.', 158, 554);
-  ctx.restore();
 
-  // right top: THE ESCAPE map
-  drawPanel(ctx, 486, 128, 758, 300, '#e8c87a');
-  panelHeader(ctx, 508, 152, 500, `THE ESCAPE — LEVEL ${G.levelIndex + 1} PATH TRACED IN GOLD`, '#ffe9a8');
+  panelHeader(ctx, 54, 506, 348, `CHARMS COLLECTED ${R.charms.length}/12`, '#ffe9a8');
+  if (R.charms.length === 0) {
+    ctx.save();
+    ctx.font = FONTS.hudSmall;
+    ctx.fillStyle = 'rgba(200,190,160,0.85)';
+    ctx.textAlign = 'left';
+    ctx.fillText('No relics this run — dead ends remember.', 54, 534);
+    ctx.restore();
+  } else {
+    R.charms.slice(0, 12).forEach((id, i) => {
+      const charm = CHARM_BY_ID[id];
+      if (!charm) return;
+      const cxp = 72 + i * 29;
+      drawCharmIcon(ctx, charm, cxp, 532, 11, true);
+    });
+    ctx.save();
+    ctx.font = FONTS.tiny;
+    ctx.fillStyle = 'rgba(200,190,160,0.9)';
+    ctx.textAlign = 'left';
+    const names = R.charms.map((id) => CHARM_BY_ID[id]?.name).filter(Boolean).join(' · ');
+    ctx.fillText(truncate(ctx, names, 348), 54, 560);
+    ctx.restore();
+  }
+
+  // Right top: THE ESCAPE map with legend and route facts in the margins.
+  drawPanel(ctx, 436, 104, 808, 232, '#e8c87a');
+  panelHeader(ctx, 456, 128, 560, `THE ESCAPE — LEVEL ${G.levelIndex + 1} PATH TRACED IN GOLD`, '#ffe9a8');
   ctx.save();
   ctx.font = FONTS.hudSmall;
   ctx.fillStyle = 'rgba(200,190,160,0.9)';
   ctx.textAlign = 'right';
-  ctx.fillText(`${G.pathTrail.length} cells walked`, 1222, 152);
+  ctx.fillText(`${G.pathTrail.length} cells walked`, 1224, 128);
   ctx.restore();
-  drawEscapeMap(ctx, G, { x: 506, y: 168, w: 718, h: 240 });
-  // legend + route facts fill the map panel's margins
+  drawEscapeMap(ctx, G, { x: 456, y: 142, w: 768, h: 178 });
   ctx.save();
   ctx.font = FONTS.hudSmall;
   ctx.textAlign = 'left';
   const legendRows = [
-    ['#8fe388', 'Start'], ['#ffb347', 'Keys'], ['#ffd76a', 'Exit'], ['#ffd76a', 'Your path'],
+    ['#8fe388', 'Start'], ['#ffb347', 'Keys'], ['#b18cff', 'Shrines'],
+    ['#ffd76a', 'Exit'], ['#ffd76a', 'Your path'],
   ];
   legendRows.forEach(([color, label], i) => {
-    const ly = 206 + i * 34;
+    const ly = 178 + i * 30;
     if (label === 'Your path') {
       ctx.strokeStyle = color;
       ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.moveTo(528, ly - 4); ctx.lineTo(552, ly - 4); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(478, ly - 4); ctx.lineTo(502, ly - 4); ctx.stroke();
     } else if (label === 'Exit') {
       ctx.fillStyle = color;
       ctx.beginPath();
-      ctx.moveTo(540, ly - 11); ctx.lineTo(547, ly - 4); ctx.lineTo(540, ly + 3); ctx.lineTo(533, ly - 4);
+      ctx.moveTo(490, ly - 11); ctx.lineTo(497, ly - 4); ctx.lineTo(490, ly + 3); ctx.lineTo(483, ly - 4);
       ctx.closePath(); ctx.fill();
     } else {
       ctx.fillStyle = color;
-      ctx.beginPath(); ctx.arc(540, ly - 4, 5, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(490, ly - 4, 5, 0, Math.PI * 2); ctx.fill();
     }
     ctx.fillStyle = 'rgba(232,221,201,0.92)';
-    ctx.fillText(label, 560, ly);
+    ctx.fillText(label, 510, ly);
   });
   ctx.textAlign = 'right';
   const facts = [
@@ -510,41 +552,87 @@ export function drawResults(ctx, G) {
     [String(G.maze.parMoves), 'par moves'],
   ];
   facts.forEach(([value, label], i) => {
-    const fy = 200 + i * 46;
-    ctx.font = '700 19px "Segoe UI", system-ui, sans-serif';
+    const fy = 176 + i * 40;
+    ctx.font = '700 18px "Segoe UI", system-ui, sans-serif';
     ctx.fillStyle = '#ffe9a8';
     ctx.fillText(value, 1200, fy);
     ctx.font = FONTS.tiny;
     ctx.fillStyle = 'rgba(200,190,160,0.85)';
-    ctx.fillText(label.toUpperCase(), 1200, fy + 15);
+    ctx.fillText(label.toUpperCase(), 1200, fy + 14);
   });
   ctx.restore();
 
-  // right bottom: what happened
-  drawPanel(ctx, 486, 444, 758, 136, '#e8c87a');
-  panelHeader(ctx, 508, 468, 500, 'WHAT HAPPENED', '#ffe9a8');
-  const logLines = G.fullLog.slice(-12);
+  // Medals wall: all eighteen, earned lit, unearned dim.
+  drawPanel(ctx, 436, 348, 398, 164, '#e8c87a');
+  panelHeader(ctx, 454, 370, 362, `MEDALS ${R.medals.length}/18`, '#ffe9a8');
+  MEDALS.forEach((medal, i) => {
+    const cxp = 454 + (i % 6) * 63 + 31;
+    const cyp = 394 + Math.floor(i / 6) * 38;
+    const lit = R.medals.includes(medal.id);
+    drawMedalIcon(ctx, medal, cxp, cyp, 11, lit);
+    ctx.save();
+    ctx.font = '700 8.5px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = lit ? '#f2e7c9' : 'rgba(170,180,204,0.55)';
+    ctx.textAlign = 'center';
+    ctx.fillText(truncate(ctx, medal.name, 60), cxp, cyp + 24);
+    ctx.restore();
+  });
+
+  // Per-zone time bars.
+  drawPanel(ctx, 846, 348, 398, 164, '#e8c87a');
+  panelHeader(ctx, 864, 370, 362, 'TIME BY ZONE', '#ffe9a8');
+  const zoneTimes = R.zoneTimes || G.zoneTimes || [];
+  const maxZone = Math.max(1, ...zoneTimes);
+  ZONES.forEach((z, zi) => {
+    const zy = 390 + zi * 20;
+    const t = zoneTimes[zi] || 0;
+    ctx.save();
+    ctx.font = FONTS.hudSmall;
+    ctx.fillStyle = t > 0 ? z.accent : 'rgba(170,180,204,0.5)';
+    ctx.textAlign = 'left';
+    ctx.fillText(truncate(ctx, z.name, 118), 864, zy + 9);
+    ctx.fillStyle = 'rgba(255,255,255,0.09)';
+    roundRect(ctx, 990, zy, 180, 11, 5);
+    ctx.fill();
+    if (t > 0) {
+      ctx.fillStyle = z.panelAccent;
+      roundRect(ctx, 990, zy, Math.max(11, 180 * (t / maxZone)), 11, 5);
+      ctx.fill();
+    }
+    ctx.font = FONTS.hudSmall;
+    ctx.fillStyle = '#f2e7c9';
+    ctx.textAlign = 'right';
+    ctx.fillText(t > 0 ? formatTime(t) : '—', 1226, zy + 9);
+    ctx.restore();
+  });
+
+  // What happened, four tidy columns.
+  drawPanel(ctx, 436, 524, 808, 56, '#e8c87a');
+  panelHeader(ctx, 456, 544, 300, 'WHAT HAPPENED', '#ffe9a8');
+  const logLines = G.fullLog.slice(-8);
   ctx.save();
   ctx.font = FONTS.log;
   ctx.textAlign = 'left';
   logLines.forEach((entry, i) => {
-    const lx = 508 + Math.floor(i / 6) * 372;
-    const ly = 492 + (i % 6) * 15.5;
+    const lx = 456 + (i % 4) * 196;
+    const ly = 562 + Math.floor(i / 4) * 15;
     ctx.fillStyle = 'rgba(232,200,122,0.9)';
     ctx.fillText(entry.t, lx, ly);
     ctx.fillStyle = 'rgba(232,221,201,0.94)';
-    ctx.fillText(entry.text, lx + 38, ly);
+    ctx.fillText(truncate(ctx, entry.text, 150), lx + 36, ly);
   });
   ctx.restore();
 
-  drawButton(ctx, G, 36, 606, 300, 62, '↻  PLAY AGAIN', 'restart', true);
-  drawButton(ctx, G, 356, 606, 220, 62, 'MENU', 'menu', false);
+  drawButton(ctx, G, 36, 596, 300, 58, '↻  PLAY AGAIN', 'restart', true);
+  drawButton(ctx, G, 352, 596, 200, 58, 'MENU', 'menu', false);
   ctx.save();
   ctx.font = FONTS.hudSmall;
   ctx.fillStyle = 'rgba(200,190,160,0.9)';
   ctx.textAlign = 'left';
-  ctx.fillText('ENTER — play again · ESC — menu', 606, 642);
-  drawHeartIcon(ctx, 1176, 636, 10, R.escaped);
-  drawGemIcon(ctx, 1212, 636, 11, '#6ee7ff');
+  ctx.fillText('ENTER — play again · ESC — menu', 580, 630);
+  drawKeeper(ctx, 1080, 626, 1.1, { facing: 'E', time: G.time, lanternSwing: G.time * 1.6 });
+  drawHeartIcon(ctx, 1150, 626, 10, R.escaped);
+  drawGemIcon(ctx, 1188, 626, 11, '#6ee7ff');
+  drawLanternIcon(ctx, 1226, 626, 12);
   ctx.restore();
 }

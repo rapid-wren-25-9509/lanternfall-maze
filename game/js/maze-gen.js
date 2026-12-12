@@ -1,8 +1,10 @@
 // Maze generation: recursive backtracker, braiding for route choices, and
-// placement of keys, exit, treasure, traps and sentries. Also the BFS
-// helpers every hunter and the par-time calculation rely on.
+// placement of keys, exit, treasure, traps, shrines, charms and sentries
+// (including the zone boss guarding its gate). Also the BFS helpers every
+// hunter and the par-time calculation rely on.
 
 import { mulberry32 } from './config.js';
+import { charmForLevel } from './charms.js';
 
 export const DIRS = [
   { name: 'N', dx: 0, dy: -1, opp: 'S' },
@@ -156,7 +158,7 @@ function pickFarCell(maze, dist, anchors, used, rng, preferDeadEnd) {
 }
 
 // Build one full level: maze plus everything placed inside it.
-export function generateLevel(def, seed) {
+export function generateLevel(def, seed, levelIndex = 0) {
   const rng = mulberry32(seed);
   const maze = carveMaze(def.w, def.h, rng, def.braid);
   const start = { x: 0, y: def.h - 1 };
@@ -199,12 +201,30 @@ export function generateLevel(def, seed) {
     if (spot) gems.push({ x: spot.x, y: spot.y, taken: false });
   }
 
-  // Helpful pickups: oil, hearts, breaker charges, breadcrumbs, hourglass.
+  // Helpful pickups: oil, hearts, tool charges for all eight tools,
+  // breadcrumbs and the hourglass.
   const pickups = [];
-  const pickupPlan = ['oil', 'oil', 'heart', 'breaker', 'crumbs', 'hourglass', 'oil'];
+  const pickupPlan = ['oil', 'oil', 'heart', 'breaker', 'crumbs', 'hourglass',
+    'leap', 'smoke', 'echo', 'slick', 'oil'];
   for (const kind of pickupPlan) {
     const spot = take(freeCells);
     if (spot) pickups.push({ x: spot.x, y: spot.y, kind, taken: false });
+  }
+
+  // One charm relic per level, tucked into a dead end worth the detour.
+  const charms = [];
+  {
+    const spot = take(ends.length > 0 ? ends : freeCells) || take(freeCells);
+    if (spot) charms.push({ x: spot.x, y: spot.y, id: charmForLevel(levelIndex), taken: false });
+  }
+
+  // Shrine altars: dilemma stones placed away from the start so the
+  // choice arrives once the keeper has something to bargain with.
+  const shrines = [];
+  for (let i = 0; i < (def.shrines || 0); i++) {
+    const anchors = [start, exit, ...shrines];
+    const spot = pickFarCell(maze, distFromStart, anchors, used, rng, false);
+    if (spot) { shrines.push({ x: spot.x, y: spot.y, used: false }); used.add(cellIndex(maze, spot.x, spot.y)); }
   }
 
   // Traps haunt the dead ends first: a wrong turn should cost something.
@@ -236,6 +256,21 @@ export function generateLevel(def, seed) {
     if (spot) sentrySpawns.push({ x: spot.x, y: spot.y, kind });
   }
 
+  // The zone boss holds the gate: it spawns a short prowl from the exit,
+  // close enough to guard it, far enough that the opening is survivable.
+  if (def.boss) {
+    const distFromExit = bfsDistances(maze, exit.x, exit.y);
+    let best = null;
+    let bestScore = -Infinity;
+    for (const c of maze.cells) {
+      const dExit = distFromExit[cellIndex(maze, c.x, c.y)];
+      if (dExit < 3 || dExit > 6) continue;
+      const score = distFromStart[cellIndex(maze, c.x, c.y)] + rng() * 8;
+      if (score > bestScore) { bestScore = score; best = { x: c.x, y: c.y }; }
+    }
+    if (best) sentrySpawns.push({ x: best.x, y: best.y, kind: 'boss' });
+  }
+
   // Par: the honest route start -> keys (nearest order) -> exit, with slack.
   const route = [start];
   const remaining = [...keys];
@@ -258,7 +293,8 @@ export function generateLevel(def, seed) {
 
   return {
     ...maze, start, exit, keys, gems, pickups, traps, braziers,
-    sentrySpawns, parMoves: Math.round(parMoves * 1.55), parTime,
+    shrines, charms, sentrySpawns,
+    parMoves: Math.round(parMoves * 1.55), parTime,
     seed,
   };
 }

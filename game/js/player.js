@@ -1,10 +1,13 @@
 // The lantern keeper: buffered cell-to-cell movement, lantern oil, lives,
-// and the four route-changing tools (compass, breadcrumbs, wall breaker,
-// lantern flash).
+// charm-modified stats, and the eight route-changing tools — compass,
+// breadcrumbs, wall breaker, lantern flash, leap boots, smoke veil,
+// echo bell and oil slick.
 
 import { TUNING } from './config.js';
 import { DIR_BY_NAME, isOpen, cellAt } from './maze-gen.js';
 import { burst, ringFx } from './render.js';
+import { hasCharm } from './charms.js';
+import { BOSS_FLASH_DAMAGE } from './bosses.js';
 
 export function createPlayer(start) {
   return {
@@ -12,6 +15,7 @@ export function createPlayer(start) {
     px: start.x, py: start.y,
     dir: 'E', facing: 'E', moving: false,
     invulnT: 0, slowT: 0, stepPhase: 0, stepSide: 1,
+    leap: null, // { fx, fy, tx, ty, t } while the leap boots are airborne
   };
 }
 
@@ -36,8 +40,10 @@ export function updatePlayer(G, dt, heldDir) {
   if (p.invulnT > 0) p.invulnT -= dt;
   if (p.slowT > 0) p.slowT -= dt;
 
-  // Lantern oil always burns; wrong turns cost light.
-  G.oil = Math.max(0, G.oil - G.def.oilDrain * dt);
+  // Lantern oil always burns; wrong turns cost light. Charms and shrine
+  // curses bend the drain rate.
+  const drainMul = (hasCharm(G, 'deep-lantern') ? 0.75 : 1) * (G.oilDrainMul || 1);
+  G.oil = Math.max(0, G.oil - G.def.oilDrain * drainMul * dt);
   if (G.oil < 25 && !G.oilWarned) {
     G.oilWarned = true;
     G.emit('oilLow');
@@ -55,7 +61,33 @@ export function updatePlayer(G, dt, heldDir) {
     }
   }
 
-  const speed = TUNING.playerSpeed * (p.slowT > 0 ? 0.45 : 1);
+  // Leap boots: airborne arc over one cell — traps and hunters below
+  // cannot touch the keeper mid-leap.
+  if (p.leap) {
+    p.leap.t += dt / 0.30;
+    const k = Math.min(1, p.leap.t);
+    p.px = p.leap.fx + (p.leap.tx - p.leap.fx) * k;
+    p.py = p.leap.fy + (p.leap.ty - p.leap.fy) * k;
+    p.stepPhase += dt * 9;
+    if (Math.random() < dt * 26) burst(G, p.px, p.py + 0.25, 1, '#a8e88a', 0.6, 0.4);
+    if (k >= 1) {
+      p.cx = p.tx = p.leap.tx;
+      p.cy = p.ty = p.leap.ty;
+      p.px = p.cx; p.py = p.cy;
+      p.leap = null;
+      p.moving = false;
+      G.moves += 2;
+      G.pathTrail.push({ x: p.cx, y: p.cy });
+      burst(G, p.px, p.py + 0.2, 12, '#a8e88a', 1.6, 0.5);
+      G.onEnterCell(p.cx, p.cy);
+    }
+    return;
+  }
+
+  const speed = TUNING.playerSpeed
+    * (hasCharm(G, 'swift-wick') ? 1.12 : 1)
+    * (G.speedMul || 1)
+    * (p.slowT > 0 ? (hasCharm(G, 'soft-boots') ? 0.8 : 0.45) : 1);
 
   if (p.moving && heldDir && DIR_BY_NAME[heldDir].opp === p.dir) {
     // Instant reverse: swap origin and target, mirror the progress.
@@ -82,7 +114,7 @@ export function updatePlayer(G, dt, heldDir) {
       G.pathTrail.push({ x: p.cx, y: p.cy });
       G.emit('step');
       G.onEnterCell(p.cx, p.cy);
-      if (G.screen !== 'play') { p.moving = false; }
+      if (G.screen !== 'play' || G.shrineModal) { p.moving = false; }
       else if (heldDir && tryStartMove(G, heldDir)) { /* buffered turn taken */ }
       else if (!tryStartMove(G, p.dir)) { p.moving = false; }
     }
@@ -92,10 +124,20 @@ export function updatePlayer(G, dt, heldDir) {
   p.py = p.cy + (p.ty - p.cy) * p.t;
 }
 
-// Damage the keeper. Returns true when the hit landed.
+// Damage the keeper. Returns true when the hit landed. Smoke veil and a
+// leap make the keeper untouchable; Second Wind refuses one fatal hit.
 export function hurtPlayer(G, source) {
   const p = G.player;
-  if (G.screen !== 'play' || p.invulnT > 0) return false;
+  if (G.screen !== 'play' || p.invulnT > 0 || p.leap || G.smokeT > 0) return false;
+  if (G.lives <= 1 && hasCharm(G, 'second-wind') && !G.secondWindUsed) {
+    G.secondWindUsed = true;
+    p.invulnT = 2.2;
+    G.shake = Math.max(G.shake, 0.4);
+    burst(G, p.px, p.py, 34, '#8fe388', 3, 0.9);
+    ringFx(G, p.px, p.py, 2, '#8fe388');
+    G.emit('secondWind');
+    return false;
+  }
   G.lives -= 1;
   G.damageTaken += 1;
   G.damageThisLevel = true;
@@ -107,11 +149,17 @@ export function hurtPlayer(G, source) {
   return true;
 }
 
-// ---- the four tools ----
+// ---- the eight tools ----
+function markToolUsed(G, id) {
+  if (!G.toolsUsed) G.toolsUsed = new Set();
+  G.toolsUsed.add(id);
+}
+
 export function useCompass(G) {
   if (G.compassCd > 0) { G.emit('denied', { text: 'COMPASS RECHARGING' }); return; }
   G.compassT = TUNING.compassSeconds;
-  G.compassCd = TUNING.compassCooldown;
+  G.compassCd = TUNING.compassCooldown * (hasCharm(G, 'echo-ear') ? 0.5 : 1);
+  markToolUsed(G, 'compass');
   G.emit('compass');
 }
 
@@ -121,7 +169,9 @@ export function dropBreadcrumb(G) {
   if (G.breadcrumbs.some((b) => b.x === p.cx && b.y === p.cy)) return;
   G.breadcrumbs.push({ x: p.cx, y: p.cy });
   G.crumbsLeft -= 1;
+  G.crumbsDroppedTotal = (G.crumbsDroppedTotal || 0) + 1;
   burst(G, p.px, p.py + 0.25, 6, '#7fe8ff', 0.8, 0.45);
+  markToolUsed(G, 'crumbs');
   G.emit('crumb');
 }
 
@@ -143,6 +193,7 @@ export function useWallBreaker(G) {
   burst(G, p.cx + d.dx * 0.5, p.cy + d.dy * 0.5, 18, '#8a6a4a', 2.2, 1.1);
   // The crash draws every hunter's attention to the breach.
   for (const s of G.sentries) s.alertCell = { x: p.cx, y: p.cy };
+  markToolUsed(G, 'breaker');
   G.emit('breaker');
 }
 
@@ -151,22 +202,110 @@ export function useLanternFlash(G) {
   if (G.oil < TUNING.flashOilCost) { G.emit('denied', { text: 'NOT ENOUGH OIL' }); return; }
   G.oil -= TUNING.flashOilCost;
   G.flashFx = 0.55;
-  ringFx(G, p.px, p.py, TUNING.flashRadius, '#ffe9a8');
+  const radius = TUNING.flashRadius * (hasCharm(G, 'thorn-charm') ? 1.3 : 1);
+  const stun = TUNING.flashStunSeconds * (hasCharm(G, 'thorn-charm') ? 1.35 : 1);
+  ringFx(G, p.px, p.py, radius, '#ffe9a8');
   burst(G, p.px, p.py, 30, '#ffe9a8', 4.2, 0.6);
   let stunned = 0;
   for (const s of G.sentries) {
     const dist = Math.hypot(s.px - p.px, s.py - p.py);
-    if (dist <= TUNING.flashRadius) {
-      s.stunT = Math.max(s.stunT, TUNING.flashStunSeconds);
-      stunned += 1;
+    if (dist > radius) continue;
+    s.stunT = Math.max(s.stunT, stun);
+    stunned += 1;
+    if (s.kind === 'boss') {
+      // The flash cracks the boss's guard; main.js handles the phase
+      // change, the summoned stalker, and banishment at zero guard.
+      s.guard = Math.max(0, (s.guard ?? 99) - BOSS_FLASH_DAMAGE);
+      G.emit('bossFlash', { boss: s });
     }
   }
+  markToolUsed(G, 'flash');
   G.emit('flash', { stunned });
 }
 
+// Leap Boots: jump two cells in the facing direction, over a trap, a
+// hunter, or even a wall — the landing cell must be inside the maze.
+export function useLeapBoots(G) {
+  const p = G.player;
+  if (p.leap) return;
+  if (G.toolCd.leap > 0) { G.emit('denied', { text: 'BOOTS RECHARGING' }); return; }
+  if (G.toolCharges.leap <= 0) { G.emit('denied', { text: 'NO LEAP CHARGES' }); return; }
+  const d = DIR_BY_NAME[p.facing];
+  const lx = p.cx + d.dx * 2, ly = p.cy + d.dy * 2;
+  if (lx < 0 || ly < 0 || lx >= G.maze.w || ly >= G.maze.h) {
+    G.emit('denied', { text: 'NO ROOM TO LEAP' });
+    return;
+  }
+  G.toolCharges.leap -= 1;
+  G.toolCd.leap = TUNING.leapCooldown;
+  p.moving = false;
+  p.leap = { fx: p.px, fy: p.py, tx: lx, ty: ly, t: 0 };
+  burst(G, p.px, p.py + 0.3, 14, '#a8e88a', 1.8, 0.5);
+  markToolUsed(G, 'leap');
+  G.emit('leap');
+}
+
+// Smoke Veil: four seconds invisible — wardens lose sight, stalkers and
+// wraiths drift to where you were, and nothing can touch you.
+export function useSmokeVeil(G) {
+  const p = G.player;
+  if (G.toolCd.smoke > 0) { G.emit('denied', { text: 'VEIL RECHARGING' }); return; }
+  if (G.toolCharges.smoke <= 0) { G.emit('denied', { text: 'NO SMOKE CHARGES' }); return; }
+  G.toolCharges.smoke -= 1;
+  G.toolCd.smoke = TUNING.smokeCooldown;
+  G.smokeT = TUNING.smokeSeconds;
+  for (const s of G.sentries) {
+    s.lastKnown = { x: p.cx, y: p.cy };
+    if (s.state === 'chase') s.state = 'patrol';
+    s.path = [];
+  }
+  burst(G, p.px, p.py, 30, '#c9d6ea', 2.2, 0.9, 3.4);
+  ringFx(G, p.px, p.py, 1.6, '#c9d6ea');
+  markToolUsed(G, 'smoke');
+  G.emit('smoke');
+}
+
+// Echo Bell: one clear ring lights every key, trap, shrine, charm and
+// the exit on the labyrinth map for five seconds.
+export function useEchoBell(G) {
+  const p = G.player;
+  if (G.toolCd.echo > 0) { G.emit('denied', { text: 'BELL RECHARGING' }); return; }
+  if (G.toolCharges.echo <= 0) { G.emit('denied', { text: 'NO ECHO CHARGES' }); return; }
+  G.toolCharges.echo -= 1;
+  G.toolCd.echo = TUNING.echoCooldown * (hasCharm(G, 'echo-ear') ? 0.5 : 1);
+  G.echoT = TUNING.echoSeconds;
+  ringFx(G, p.px, p.py, 5.5, '#7fe8ff');
+  ringFx(G, p.px, p.py, 3.2, '#aee6ff');
+  burst(G, p.px, p.py - 0.4, 18, '#7fe8ff', 2.4, 0.7);
+  markToolUsed(G, 'echo');
+  G.emit('echo');
+}
+
+// Oil Slick: pour a rainbow-sheened puddle at your feet; any hunter
+// crossing it skids at half speed for three seconds.
+export function useOilSlick(G) {
+  const p = G.player;
+  if (G.toolCd.slick > 0) { G.emit('denied', { text: 'SLICK RECHARGING' }); return; }
+  if (G.toolCharges.slick <= 0) { G.emit('denied', { text: 'NO SLICK CHARGES' }); return; }
+  if (G.slicks.some((s) => s.x === p.cx && s.y === p.cy)) {
+    G.emit('denied', { text: 'ALREADY SLICK HERE' });
+    return;
+  }
+  G.toolCharges.slick -= 1;
+  G.toolCd.slick = TUNING.slickCooldown;
+  G.slicks.push({ x: p.cx, y: p.cy, t: 14 });
+  burst(G, p.px, p.py + 0.3, 12, '#ffb347', 1.4, 0.5);
+  markToolUsed(G, 'slick');
+  G.emit('slick');
+}
+
 export const TOOLS = [
-  { id: 'compass', name: 'Compass Pulse', key: 'Q / 1', use: useCompass },
-  { id: 'crumbs', name: 'Breadcrumbs', key: 'E / 2', use: dropBreadcrumb },
-  { id: 'breaker', name: 'Wall Breaker', key: 'SPACE / 3', use: useWallBreaker },
-  { id: 'flash', name: 'Lantern Flash', key: 'F / 4', use: useLanternFlash },
+  { id: 'compass', name: 'Compass Pulse', key: 'Q / 1', short: 'COMPASS', use: useCompass },
+  { id: 'crumbs',  name: 'Breadcrumbs',   key: 'E / 2', short: 'CRUMBS',  use: dropBreadcrumb },
+  { id: 'breaker', name: 'Wall Breaker',  key: 'SPACE / 3', short: 'BREAKER', use: useWallBreaker },
+  { id: 'flash',   name: 'Lantern Flash', key: 'F / 4', short: 'FLASH',   use: useLanternFlash },
+  { id: 'leap',    name: 'Leap Boots',    key: 'R / 5', short: 'LEAP',    use: useLeapBoots },
+  { id: 'smoke',   name: 'Smoke Veil',    key: 'V / 6', short: 'SMOKE',   use: useSmokeVeil },
+  { id: 'echo',    name: 'Echo Bell',     key: 'B / 7', short: 'ECHO',    use: useEchoBell },
+  { id: 'slick',   name: 'Oil Slick',     key: 'X / 8', short: 'SLICK',   use: useOilSlick },
 ];

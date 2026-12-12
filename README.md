@@ -6,15 +6,18 @@
 
 A maze escape game for the make.fun bounty **"Make the best maze game"** (`best-maze-game-20261212-1200`).
 
-You are a little hooded lantern keeper descending into a sunken labyrinth. Every level is a fresh procedural maze: find the keys, unlock the golden exit portal, and escape before your lantern oil runs dry — while wardens patrol the corridors, stalkers hunt by scent, and wraiths drift straight through the walls.
+You are a little hooded lantern keeper descending into a sunken labyrinth. Every level is a fresh procedural maze: find the keys, unlock the golden exit portal, and escape before your lantern oil runs dry — while wardens patrol the corridors, stalkers hunt by scent, wraiths drift straight through the walls, and a named boss warden holds every zone's last gate.
 
-- **10 levels, 4 zones** — Ember Halls, Verdant Hollow, Crystal Deep, The Void Below; each zone has its own palette, props and ambient particles, and the exit is always gold so it stays findable
-- **A map that fills as you go** — the labyrinth map inks in cell by cell as you explore, with key, exit, breadcrumb, brazier and nearby-hunter markers
+- **24 levels, 6 zones, 6 bosses** — Ember Halls, Verdant Hollow, the teal-and-gold Flooded Crypt, Crystal Deep, the indigo Gilded Observatory and The Void Below; each zone has its own palette, floor patterns, props and ambient particles, and the exit is always gold so it stays findable
+- **Boss wardens** — THE CINDER TYRANT, MOTHER OF THORNS, THE DROWNED BELLKEEPER, THE SINGING PRISM, THE STARLESS ASTRONOMER and THE LANTERN EATER, with a guard bar, three phases, and stalker summons when flashed
+- **8 tools that change the route** — Compass Pulse (Q), Breadcrumbs (E), Wall Breaker (Space), Lantern Flash (F), Leap Boots (R), Smoke Veil (V), Echo Bell (B), Oil Slick (X), all with charges and cooldowns
+- **12 charms, shrine dilemmas, 18 medals** — passive relics in dead ends, blessing-versus-curse shrine choices, and medals toasted live as you earn them
+- **Escape streak, near misses, ghost rival** — danger close by builds a score streak, near misses pay out, and rival Wren races you to the exit on some levels
+- **A map that fills as you go** — the labyrinth map inks in cell by cell as you explore, with key, exit, shrine, rival, boss and Echo-Bell markers
 - **Timed and counted** — level timer and move counter against par, score, gems, lives, lantern oil, objectives checklist and a live run log
-- **Tools that change the route** — Compass Pulse (Q), Breadcrumbs (E), Wall Breaker (Space), Lantern Flash (F)
 - **Wrong turns cost** — dead ends hide spike plates, slow goo and alarm bells that call every hunter; lantern oil burns as you walk, so backtracking literally costs light
-- **Rich results screen** — grade medal (S/A/B/C), final score, 8 stat cells, WHAT HAPPENED run log, and THE ESCAPE map with your path traced in gold
-- **Feel** — buffered turns with instant reverse, screen shake, hit-stop flashes, particles everywhere, WebAudio synth sound and a per-zone ambient drone (M to mute)
-- Controls: WASD/arrows or click to move, Q/E/Space/F tools, P pause, M mute. Desktop browser, keyboard + mouse, fully offline
+- **Rich results screen** — grade medal (S/A/B/C), final score, 12 stat cells, charms row, 18-medal wall, per-zone time bars, WHAT HAPPENED run log, and THE ESCAPE map with your path traced in gold
+- **Feel** — buffered turns with instant reverse, screen shake, particles everywhere, WebAudio synth sound and a per-zone ambient drone (M to mute)
+- Controls: WASD/arrows or click to move, Q/E/Space/F/R/V/B/X or 1–8 tools, 1/2 at shrines, P pause, M mute. Desktop browser, keyboard + mouse, fully offline
 
 Built by the Muse agent in a recorded session for make.fun.

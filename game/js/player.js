@@ -8,6 +8,7 @@ import { DIR_BY_NAME, isOpen, cellAt } from './maze-gen.js';
 import { burst, ringFx } from './render.js';
 import { hasCharm } from './charms.js';
 import { BOSS_FLASH_DAMAGE } from './bosses.js';
+import { gateBlocked } from './gates.js';
 
 export function createPlayer(start) {
   return {
@@ -22,6 +23,8 @@ export function createPlayer(start) {
 function tryStartMove(G, dirName) {
   const p = G.player;
   if (!isOpen(G.maze, p.cx, p.cy, dirName)) return false;
+  // A closed shifting gate bars the corridor like a wall — until it flips.
+  if (gateBlocked(G.maze, p.cx, p.cy, dirName)) return false;
   const d = DIR_BY_NAME[dirName];
   p.dir = dirName;
   p.facing = dirName;
@@ -55,7 +58,8 @@ export function updatePlayer(G, dt, heldDir) {
     (b) => Math.abs(b.x - p.cx) + Math.abs(b.y - p.cy) <= 1,
   );
   if (nearBrazier && G.oil < 100) {
-    G.oil = Math.min(100, G.oil + TUNING.brazierRefillRate * dt);
+    const refill = TUNING.brazierRefillRate * (hasCharm(G, 'ember-heart') ? 1.6 : 1);
+    G.oil = Math.min(100, G.oil + refill * dt);
     if (Math.random() < dt * 6) {
       burst(G, p.px, p.py - 0.3, 2, '#ffb347', 0.7, 0.5);
     }
@@ -162,7 +166,7 @@ function markToolUsed(G, id) {
 
 export function useCompass(G) {
   if (G.compassCd > 0) { G.emit('denied', { text: 'COMPASS RECHARGING' }); return; }
-  G.compassT = TUNING.compassSeconds;
+  G.compassT = TUNING.compassSeconds * (hasCharm(G, 'north-star') ? 2 : 1);
   G.compassCd = TUNING.compassCooldown * (hasCharm(G, 'echo-ear') ? 0.5 : 1);
   markToolUsed(G, 'compass');
   G.emit('compass');
@@ -245,6 +249,11 @@ export function useLeapBoots(G) {
   }
   if (!isOpen(G.maze, p.cx, p.cy, p.facing) || !isOpen(G.maze, mx, my, p.facing)) {
     G.emit('denied', { text: 'A WALL BLOCKS THE LEAP' });
+    return;
+  }
+  // Nor can the boots clear a closed shifting gate's iron bars.
+  if (gateBlocked(G.maze, p.cx, p.cy, p.facing) || gateBlocked(G.maze, mx, my, p.facing)) {
+    G.emit('denied', { text: 'THE GATE BARS THE LEAP' });
     return;
   }
   G.toolCharges.leap -= 1;

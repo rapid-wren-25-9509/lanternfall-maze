@@ -1,7 +1,7 @@
-// Screens: the title (eight tools, six zones), the between-level descent
-// card with boss/rival warnings, and the results screen v2 — grade medal,
-// twelve stat cells, charms row, THE ESCAPE path map, the eighteen-medal
-// wall, per-zone time bars, and WHAT HAPPENED run log.
+// Screens: the title (four modes, eight tools, six zones), the
+// between-level descent card with boss/rival warnings, and the results
+// screen — grade medal, twelve stat cells, charms row, THE ESCAPE path
+// map, the twenty-four-medal wall, per-zone time bars, WHAT HAPPENED log.
 
 import { ZONES, LEVELS, formatTime, formatScore } from './config.js';
 import {
@@ -14,6 +14,7 @@ import { TOOLS } from './player.js';
 import { CHARM_BY_ID } from './charms.js';
 import { MEDALS } from './medals.js';
 import { bossForZone } from './bosses.js';
+import { MODES, MODE_BY_ID, stageLabel } from './modes.js';
 
 export function drawButton(ctx, G, x, y, w, h, label, action, primary = false) {
   const hover = G.mouse.x >= x && G.mouse.x <= x + w && G.mouse.y >= y && G.mouse.y <= y + h;
@@ -134,14 +135,15 @@ export function drawTitle(ctx, G) {
     ['Goal', 'Find every key, unlock the golden exit portal, escape'],
     ['Lantern', 'Oil burns as you walk. Braziers and flasks refill it'],
     ['Map', 'The labyrinth map inks in as you explore — trust it'],
+    ['Gates', 'Shifting gates flip every 8s — slip through before they shut'],
+    ['Portals', 'Cyan ⇄ magenta portal pairs fold dead ends together'],
     ['Danger', 'Wardens patrol, stalkers hunt by scent, wraiths ignore walls'],
-    ['Fireflies', 'Free 5 caged fireflies per level — they orbit your lantern'],
     ['Combo', 'Chain gems, keys and near misses for x2 / x3 / x5 score'],
   ];
   ctx.save();
   ctx.textAlign = 'left';
   howLines.forEach(([label, text], i) => {
-    const y = 82 + i * 26;
+    const y = 79 + i * 22.5;
     ctx.font = FONTS.hud;
     ctx.fillStyle = '#ffd76a';
     ctx.fillText(label, px + 22, y);
@@ -178,23 +180,44 @@ export function drawTitle(ctx, G) {
   });
 
   drawPanel(ctx, px, 464, pw, 118, '#e8c87a');
-  panelHeader(ctx, px + 22, 488, pw - 44, 'THE DESCENT — 24 LEVELS, 6 ZONES, 6 BOSSES', '#ffe9a8');
+  panelHeader(ctx, px + 22, 486, pw - 44, 'FOUR MODES — PRESS 1–4 OR CLICK', '#ffe9a8');
+  MODES.forEach((mode, mi) => {
+    const mx = px + 16 + mi * 132;
+    const my = 496;
+    const selected = (G.mode || 'campaign') === mode.id;
+    const hover = G.mouse.x >= mx && G.mouse.x <= mx + 124 && G.mouse.y >= my && G.mouse.y <= my + 56;
+    G.buttons.push({ x: mx, y: my, w: 124, h: 56, action: `mode:${mode.id}` });
+    ctx.save();
+    ctx.fillStyle = selected ? 'rgba(255,215,106,0.20)' : hover ? 'rgba(255,255,255,0.09)' : 'rgba(255,255,255,0.045)';
+    roundRect(ctx, mx, my, 124, 56, 8);
+    ctx.fill();
+    ctx.strokeStyle = selected ? '#ffd76a' : 'rgba(201,164,92,0.45)';
+    ctx.lineWidth = selected ? 2.4 : 1.2;
+    roundRect(ctx, mx, my, 124, 56, 8);
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.font = '700 15px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = selected ? '#ffe9a8' : '#f2e7c9';
+    ctx.fillText(`${mi + 1} ${mode.glyph}`, mx + 62, my + 19);
+    ctx.font = '700 11.5px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(mode.short, mx + 62, my + 36);
+    ctx.font = FONTS.tiny;
+    ctx.fillStyle = 'rgba(200,190,160,0.9)';
+    ctx.fillText(truncate(ctx, mode.desc, 116), mx + 62, my + 50);
+    ctx.restore();
+  });
   ZONES.forEach((z, zi) => {
-    const zx = px + 22 + (zi % 3) * 176;
-    const zy = 500 + Math.floor(zi / 3) * 40;
+    const zx = px + 16 + zi * 88;
     ctx.save();
     ctx.fillStyle = z.wallTop;
-    roundRect(ctx, zx, zy, 166, 34, 6);
+    roundRect(ctx, zx, 558, 82, 17, 4);
     ctx.fill();
     ctx.fillStyle = z.accent;
-    ctx.fillRect(zx, zy, 166, 4);
-    ctx.font = FONTS.hudSmall;
+    ctx.fillRect(zx, 558, 82, 3);
+    ctx.font = '700 8.5px "Segoe UI", system-ui, sans-serif';
     ctx.fillStyle = '#ffffff';
     ctx.textAlign = 'center';
-    ctx.fillText(z.name, zx + 83, zy + 19);
-    ctx.font = FONTS.tiny;
-    ctx.fillStyle = 'rgba(255,255,255,0.85)';
-    ctx.fillText('4 LEVELS · BOSS ♛', zx + 83, zy + 30);
+    ctx.fillText(['EMBER', 'VERDANT', 'FLOODED', 'CRYSTAL', 'OBSERVATORY', 'VOID'][zi], zx + 41, 570);
     ctx.restore();
   });
 
@@ -213,10 +236,10 @@ export function drawTitle(ctx, G) {
   ctx.textAlign = 'center';
   ctx.font = FONTS.hud;
   ctx.fillStyle = 'rgba(232,221,201,0.92)';
-  ctx.fillText('24 levels · 6 zones · 6 bosses · 8 tools · 12 charms · 18 medals', 356, 638);
+  ctx.fillText('4 modes · 24 levels · 6 bosses · 8 tools · 18 charms · 24 medals', 356, 638);
   ctx.font = FONTS.hudSmall;
   ctx.fillStyle = 'rgba(200,190,160,0.8)';
-  ctx.fillText('Firefly rescue · combo chains · shrine dilemmas · ghost rival · timed runs', 356, 664);
+  ctx.fillText('Shifting gates · portal pairs · firefly rescue · combo chains · ghost rival', 356, 664);
   ctx.restore();
 }
 
@@ -232,7 +255,7 @@ export function drawLevelCard(ctx, G) {
   ctx.textAlign = 'center';
   ctx.font = FONTS.hud;
   ctx.fillStyle = zone.accent;
-  ctx.fillText(`LEVEL ${G.levelIndex + 1} OF 24 — ${zone.name.toUpperCase()}`, 640, y + 42);
+  ctx.fillText(`${(MODE_BY_ID[G.mode] || MODE_BY_ID.campaign).name} — ${stageLabel(G.mode, G.stage)} — ${zone.name.toUpperCase()}`, 640, y + 42);
   ctx.font = '700 44px Georgia, "Times New Roman", serif';
   ctx.fillStyle = 'rgba(84,44,8,0.9)';
   ctx.fillText(G.def.name, 640, y + 95);
@@ -240,7 +263,7 @@ export function drawLevelCard(ctx, G) {
   ctx.fillText(G.def.name, 640, y + 92);
   ctx.font = '600 15px "Segoe UI", system-ui, sans-serif';
   ctx.fillStyle = '#e8ddc9';
-  ctx.fillText(G.def.whatsNew, 640, y + 124);
+  ctx.fillText(truncate(ctx, G.whatsNew || G.def.whatsNew, w - 70), 640, y + 124);
   if (G.def.boss && G.bossDef) {
     drawPill(ctx, 640, y + 148, `♛ BOSS GATE — ${G.bossDef.name} · ${G.bossDef.epithet}`, {
       bg: 'rgba(74,16,24,0.92)', fg: '#ffd7d7', font: FONTS.hudSmall,
@@ -255,25 +278,26 @@ export function drawLevelCard(ctx, G) {
     ['MAZE', `${G.maze.w} × ${G.maze.h}`],
     ['KEYS', String(G.maze.keys.length)],
     ['HUNTERS', String(G.sentries.length)],
-    ['FIREFLIES', String((G.maze.fireflies || []).length)],
+    ['GATES', String((G.maze.gates || []).length)],
+    ['PORTAL', G.maze.portals ? 'CYAN ⇄' : '—'],
     ['PAR TIME', formatTime(G.maze.parTime)],
   ];
   stats.forEach(([label, value], i) => {
-    const sx = x + 40 + i * 116;
+    const sx = x + 28 + i * 100;
     ctx.save();
     ctx.fillStyle = 'rgba(255,255,255,0.05)';
-    roundRect(ctx, sx, y + 170, 104, 60, 8);
+    roundRect(ctx, sx, y + 170, 90, 60, 8);
     ctx.fill();
     ctx.strokeStyle = 'rgba(201,164,92,0.4)';
     ctx.lineWidth = 1;
-    roundRect(ctx, sx, y + 170, 104, 60, 8);
+    roundRect(ctx, sx, y + 170, 90, 60, 8);
     ctx.stroke();
     ctx.font = FONTS.tiny;
     ctx.fillStyle = 'rgba(200,190,160,0.85)';
-    ctx.fillText(label, sx + 52, y + 190);
-    ctx.font = '700 20px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(label, sx + 45, y + 190);
+    ctx.font = '700 19px "Segoe UI", system-ui, sans-serif';
     ctx.fillStyle = '#f2e7c9';
-    ctx.fillText(value, sx + 52, y + 216);
+    ctx.fillText(value, sx + 45, y + 216);
     ctx.restore();
   });
 
@@ -357,6 +381,12 @@ function drawEscapeMap(ctx, G, box) {
   mark(maze.start.x, maze.start.y, '#8fe388', Math.max(3.4, cs * 0.34));
   maze.keys.forEach((key, i) => mark(key.x, key.y, G.keyColors[i], Math.max(2.8, cs * 0.28)));
   for (const sh of maze.shrines || []) mark(sh.x, sh.y, '#b18cff', Math.max(2.8, cs * 0.28));
+  for (const portal of maze.portals || []) {
+    mark(portal.x, portal.y, portal.color === 'cyan' ? '#35e0ff' : '#ff5fd2', Math.max(3.2, cs * 0.34));
+  }
+  for (const gate of maze.gates || []) {
+    mark((gate.ax + gate.bx) / 2, (gate.ay + gate.by) / 2, '#8fe388', Math.max(2.4, cs * 0.24));
+  }
   const ex = ox + (maze.exit.x + 0.5) * cs, ey = oy + (maze.exit.y + 0.5) * cs;
   const r = Math.max(5, cs * 0.5);
   ctx.fillStyle = '#ffd76a';
@@ -386,10 +416,11 @@ export function drawResults(ctx, G) {
   ctx.fillText(R.escaped ? 'ESCAPED THE LABYRINTH!' : 'THE DARK KEEPS YOU', 640, 62);
   ctx.font = FONTS.hud;
   ctx.fillStyle = 'rgba(232,221,201,0.92)';
+  const modeName = (MODE_BY_ID[R.mode || G.mode] || MODE_BY_ID.campaign).name;
   ctx.fillText(
     R.escaped
-      ? 'Twenty-four gates, six bosses, one lantern still burning.'
-      : `The lantern went out on level ${R.levelsCleared + 1} of 24. The maze keeps its secrets.`,
+      ? `${modeName} complete — one lantern still burning.`
+      : `${modeName} — the lantern went out after ${R.levelsCleared} gate${R.levelsCleared === 1 ? '' : 's'}. The maze keeps its secrets.`,
     640, 90,
   );
   ctx.restore();
@@ -444,10 +475,10 @@ export function drawResults(ctx, G) {
   ctx.fillText(R.newBest ? '★ NEW BEST SCORE ★' : `Best: ${formatScore(G.best)}`, 218, 232);
   ctx.font = FONTS.hud;
   ctx.fillStyle = '#e8ddc9';
-  ctx.fillText(R.escaped ? 'All 24 levels escaped' : `${R.levelsCleared} of 24 levels escaped`, 218, 258);
+  ctx.fillText(R.escaped ? `${modeName} escaped` : `${R.levelsCleared} gates escaped`, 218, 258);
   ctx.font = FONTS.hudSmall;
   ctx.fillStyle = 'rgba(200,190,160,0.9)';
-  ctx.fillText(`${R.medals.length}/18 medals · ${R.charms.length}/12 charms · ${R.fireflies || 0} fireflies`, 218, 278);
+  ctx.fillText(`${R.medals.length}/24 medals · ${R.charms.length}/18 charms`, 218, 278);
   ctx.restore();
 
   const statCells = [
@@ -456,11 +487,11 @@ export function drawResults(ctx, G) {
     ['GEMS FOUND', String(R.gems)],
     ['KEYS FOUND', String(R.keys)],
     ['DAMAGE TAKEN', String(R.damage)],
-    ['LEVELS', `${R.levelsCleared} / 24`],
+    ['GATES ESCAPED', String(R.levelsCleared)],
     ['BOSS STUNS', String(R.bossStuns)],
     ['NEAR MISSES', String(R.nearMisses)],
-    ['SHRINE CHOICES', String(R.shrineChoices)],
-    ['BEST STREAK', `x${R.bestStreak}`],
+    ['PORTALS USED', String(R.portals || 0)],
+    ['GATE SLIPS', String(R.gateSlips || 0)],
     ['FIREFLIES FREED', String(R.fireflies || 0)],
     ['BEST COMBO', `×${R.bestCombo || 1}`],
   ];
@@ -485,7 +516,7 @@ export function drawResults(ctx, G) {
     ctx.restore();
   });
 
-  panelHeader(ctx, 54, 506, 348, `CHARMS COLLECTED ${R.charms.length}/12`, '#ffe9a8');
+  panelHeader(ctx, 54, 506, 348, `CHARMS COLLECTED ${R.charms.length}/18`, '#ffe9a8');
   if (R.charms.length === 0) {
     ctx.save();
     ctx.font = FONTS.hudSmall;
@@ -494,11 +525,11 @@ export function drawResults(ctx, G) {
     ctx.fillText('No relics this run — dead ends remember.', 54, 534);
     ctx.restore();
   } else {
-    R.charms.slice(0, 12).forEach((id, i) => {
+    R.charms.slice(0, 18).forEach((id, i) => {
       const charm = CHARM_BY_ID[id];
       if (!charm) return;
-      const cxp = 72 + i * 29;
-      drawCharmIcon(ctx, charm, cxp, 532, 11, true);
+      const cxp = 64 + i * 19.4;
+      drawCharmIcon(ctx, charm, cxp, 532, 9, true);
     });
     ctx.save();
     ctx.font = FONTS.tiny;
@@ -523,7 +554,7 @@ export function drawResults(ctx, G) {
   ctx.font = FONTS.hudSmall;
   ctx.textAlign = 'left';
   const legendRows = [
-    ['#8fe388', 'Start'], ['#ffb347', 'Keys'], ['#b18cff', 'Shrines'],
+    ['#8fe388', 'Start'], ['#ffb347', 'Keys'], ['#ff5fd2', 'Portals'],
     ['#ffd76a', 'Exit'], ['#ffd76a', 'Your path'],
   ];
   legendRows.forEach(([color, label], i) => {
@@ -562,19 +593,19 @@ export function drawResults(ctx, G) {
   });
   ctx.restore();
 
-  // Medals wall: all eighteen, earned lit, unearned dim.
+  // Medals wall: all twenty-four, earned lit, unearned dim (8 × 3).
   drawPanel(ctx, 436, 348, 398, 164, '#e8c87a');
-  panelHeader(ctx, 454, 370, 362, `MEDALS ${R.medals.length}/18`, '#ffe9a8');
+  panelHeader(ctx, 454, 370, 362, `MEDALS ${R.medals.length}/24`, '#ffe9a8');
   MEDALS.forEach((medal, i) => {
-    const cxp = 454 + (i % 6) * 63 + 31;
-    const cyp = 394 + Math.floor(i / 6) * 38;
+    const cxp = 452 + (i % 8) * 47 + 23;
+    const cyp = 394 + Math.floor(i / 8) * 40;
     const lit = R.medals.includes(medal.id);
-    drawMedalIcon(ctx, medal, cxp, cyp, 11, lit);
+    drawMedalIcon(ctx, medal, cxp, cyp, 10.5, lit);
     ctx.save();
-    ctx.font = '700 8.5px "Segoe UI", system-ui, sans-serif';
+    ctx.font = '700 7.5px "Segoe UI", system-ui, sans-serif';
     ctx.fillStyle = lit ? '#f2e7c9' : 'rgba(170,180,204,0.55)';
     ctx.textAlign = 'center';
-    ctx.fillText(truncate(ctx, medal.name, 60), cxp, cyp + 24);
+    ctx.fillText(truncate(ctx, medal.name, 45), cxp, cyp + 23);
     ctx.restore();
   });
 

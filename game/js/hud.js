@@ -15,6 +15,8 @@ import { nearestSentry, SENTRY_NAMES, bossSentry } from './sentries.js';
 import { CHARM_BY_ID } from './charms.js';
 import { MEDALS } from './medals.js';
 import { BOSS_MAX_GUARD } from './bosses.js';
+import { MODE_BY_ID, stageLabel } from './modes.js';
+import { gateCountdown } from './gates.js';
 
 const ZONE_SHORT = ['Ember', 'Verdant', 'Flooded', 'Crystal', 'Observatory', 'Void'];
 
@@ -79,7 +81,7 @@ function drawTopBar(ctx, G) {
   ctx.fillText('LANTERNFALL', barBox.x + 52, barBox.y + 22);
   ctx.font = FONTS.tiny;
   ctx.fillStyle = 'rgba(200,190,160,0.85)';
-  ctx.fillText('24 LEVELS · 6 ZONES · 6 BOSSES · 8 TOOLS', barBox.x + 53, barBox.y + 37);
+  ctx.fillText('4 MODES · 24 LEVELS · 6 BOSSES · 8 TOOLS', barBox.x + 53, barBox.y + 37);
   ctx.restore();
   divider(ctx, barBox.x + 252, barBox.y + 8, 32);
 
@@ -88,7 +90,7 @@ function drawTopBar(ctx, G) {
   ctx.font = FONTS.tiny;
   ctx.fillStyle = zone.accent;
   const tag = G.def.boss ? ' · BOSS GATE' : G.def.rival ? ' · RIVAL RACE' : '';
-  ctx.fillText(`LEVEL ${G.levelIndex + 1} OF 24 — ${zone.name.toUpperCase()}${tag}`, barBox.x + 268, barBox.y + 16);
+  ctx.fillText(`${stageLabel(G.mode, G.stage)} — ${zone.name.toUpperCase()}${tag}`, barBox.x + 268, barBox.y + 16);
   ctx.font = '700 17px "Segoe UI", system-ui, sans-serif';
   ctx.fillStyle = '#f2e7c9';
   ctx.fillText(G.def.name, barBox.x + 268, barBox.y + 36);
@@ -208,7 +210,7 @@ function drawLeftPanel(ctx, G) {
 
   // Equipped charms: icon + name chips, two tidy columns.
   y += 42;
-  panelHeader(ctx, innerX, y, innerW, `CHARMS ${G.charms.length}/12`, zone.accent);
+  panelHeader(ctx, innerX, y, innerW, `CHARMS ${G.charms.length}/18`, zone.accent);
   y += 13;
   if (G.charms.length === 0) {
     ctx.save();
@@ -257,7 +259,7 @@ function drawLeftPanel(ctx, G) {
 
   // Medals earned so far: a lit/dim row of the first nine, count beside.
   y += 6;
-  panelHeader(ctx, innerX, y, innerW, `MEDALS ${G.medals.length}/18`, zone.accent);
+  panelHeader(ctx, innerX, y, innerW, `MEDALS ${G.medals.length}/24`, zone.accent);
   y += 22;
   MEDALS.slice(0, 9).forEach((medal, i) => {
     drawMedalIcon(ctx, medal, innerX + 12 + i * 21, y, 8, G.medals.includes(medal.id));
@@ -277,8 +279,8 @@ function drawLeftPanel(ctx, G) {
   const runStats = [
     ['Near miss', String(G.nearMissTotal)],
     ['Boss stuns', String(G.bossStuns)],
-    ['Fireflies', String(G.firefliesTotal || 0)],
-    ['Best combo', `×${G.bestComboMult || 1}`],
+    ['Portals', String(G.portalUses || 0)],
+    ['Gate slips', String(G.gateSlips || 0)],
   ];
   runStats.forEach(([label, value], i) => {
     const sx = innerX + (i % 2) * 98;
@@ -384,6 +386,22 @@ export function drawMinimap(ctx, G, box) {
   for (const b of maze.braziers) {
     if (G.explored[b.y * maze.w + b.x]) dot(b.x, b.y, Math.max(2, cs * 0.22), '#ff9a3c');
   }
+  // Shifting gates on their corridor edges: green open, red shut.
+  for (const gate of maze.gates || []) {
+    const gx = ox + ((gate.ax + gate.bx) / 2 + 0.5) * cs;
+    const gy = oy + ((gate.ay + gate.by) / 2 + 0.5) * cs;
+    ctx.fillStyle = gate.open ? '#8fe388' : '#ff5a5a';
+    const gw = gate.ax !== gate.bx ? Math.max(2.4, cs * 0.3) : cs * 0.92;
+    const gh = gate.ax !== gate.bx ? cs * 0.92 : Math.max(2.4, cs * 0.3);
+    ctx.fillRect(gx - gw / 2, gy - gh / 2, gw, gh);
+  }
+  // Portal pair: cyan and magenta rings, always charted once explored.
+  for (const portal of maze.portals || []) {
+    if (!G.explored[portal.y * maze.w + portal.x] && G.echoT <= 0) continue;
+    const color = portal.color === 'cyan' ? '#35e0ff' : '#ff5fd2';
+    ring(portal.x, portal.y, Math.max(4.4, cs * 0.5), color);
+    dot(portal.x, portal.y, Math.max(2.2, cs * 0.26), color);
+  }
   for (const crumb of G.breadcrumbs) dot(crumb.x, crumb.y, Math.max(1.8, cs * 0.2), '#7fe8ff');
   for (const sh of maze.shrines || []) {
     if (!sh.used && (G.explored[sh.y * maze.w + sh.x] || G.echoT > 0)) {
@@ -482,7 +500,7 @@ function drawRightPanel(ctx, G) {
 
   const legend = [
     ['#ffffff', 'You'], ['#ffd76a', 'Exit'], ['#ffb347', 'Key'],
-    ['#ff5a5a', 'Hunter'], ['#7fe8ff', 'Rival'], ['#d8ff8a', 'Firefly'],
+    ['#ff5a5a', 'Hunter'], ['#8fe388', 'Gate'], ['#ff5fd2', 'Portal'],
   ];
   ctx.save();
   ctx.font = FONTS.hudSmall;
@@ -731,7 +749,7 @@ export function drawBossBar(ctx, G) {
   if (!G.def.boss || !G.bossDef) return;
   const boss = bossSentry(G);
   const view = LAYOUT.maze;
-  const w = 540, h = 48;
+  const w = 468, h = 48;
   const x = view.x + (view.w - w) / 2;
   const y = view.y + 10;
   ctx.save();
@@ -898,7 +916,7 @@ export function drawCallout(ctx, G) {
   const ease = 1 - Math.pow(1 - scaleIn, 3);
   const fadeOut = c.dur - age < 0.35 ? Math.max(0, (c.dur - age) / 0.35) : 1;
   const cx = view.x + view.w / 2;
-  const cy = view.y + (G.def.boss ? 118 : 86);
+  const cy = view.y + (G.def.boss ? 106 : 80);
   ctx.save();
   ctx.globalAlpha = fadeOut;
   ctx.translate(cx, cy);
@@ -946,12 +964,56 @@ export function drawCallout(ctx, G) {
   ctx.restore();
 }
 
+// Mode chip (top-left of the viewport) and the shifting-gate / portal
+// chips (top-right): the R4 systems, always readable at a glance.
+function drawChips(ctx, G) {
+  const view = LAYOUT.maze;
+  const mode = MODE_BY_ID[G.mode] || MODE_BY_ID.campaign;
+  const chip = (x, y, text, fg, border, alignRight = false) => {
+    ctx.save();
+    ctx.font = '700 12.5px "Segoe UI", system-ui, sans-serif';
+    const w = ctx.measureText(text).width + 24;
+    const cxp = alignRight ? x - w : x;
+    ctx.fillStyle = 'rgba(10,12,24,0.88)';
+    roundRect(ctx, cxp, y, w, 27, 13);
+    ctx.fill();
+    ctx.strokeStyle = border;
+    ctx.lineWidth = 1.6;
+    roundRect(ctx, cxp, y, w, 27, 13);
+    ctx.stroke();
+    ctx.fillStyle = fg;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, cxp + w / 2, y + 14);
+    ctx.restore();
+    return w;
+  };
+  chip(view.x + 12, view.y + 12,
+    `${mode.glyph} ${mode.short} · ${stageLabel(G.mode, G.stage).replace(/^(LEVEL|DAILY GATE|BOSS RUSH GATE|DEPTH) /, (m) => (m === 'DEPTH ' ? 'DEPTH ' : ''))}`,
+    '#ffe9a8', 'rgba(232,200,122,0.85)');
+  let chipY = view.y + 12;
+  if ((G.maze.gates || []).length > 0) {
+    const secs = Math.ceil(gateCountdown(G));
+    chip(view.x + view.w - 12, chipY, `⚿ GATES SHIFT 0:0${secs}`,
+      secs <= 2 ? '#ffb347' : '#8fe388', secs <= 2 ? '#ffb347' : 'rgba(143,227,136,0.8)', true);
+    chipY += 34;
+  }
+  if (G.maze.portals) {
+    const ready = (G.portalCd || 0) <= 0;
+    chip(view.x + view.w - 12, chipY,
+      ready ? '◐ PORTAL READY' : `◐ PORTAL ${Math.ceil(G.portalCd)}s`,
+      ready ? '#aef4ff' : 'rgba(200,190,160,0.85)',
+      ready ? 'rgba(53,224,255,0.85)' : 'rgba(140,140,160,0.5)', true);
+  }
+}
+
 export function drawHUD(ctx, G) {
   drawTopBar(ctx, G);
   drawLeftPanel(ctx, G);
   drawRightPanel(ctx, G);
   drawBottomBar(ctx, G);
   drawBossBar(ctx, G);
+  drawChips(ctx, G);
   if (!G.shrineModal) drawCallout(ctx, G);
   drawToasts(ctx, G);
   drawShrineModal(ctx, G);

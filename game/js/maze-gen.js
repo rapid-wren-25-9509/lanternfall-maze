@@ -5,6 +5,7 @@
 
 import { mulberry32, TUNING } from './config.js';
 import { charmForLevel } from './charms.js';
+import { edgeKey } from './gates.js';
 
 export const DIRS = [
   { name: 'N', dx: 0, dy: -1, opp: 'S' },
@@ -18,12 +19,15 @@ export function cellIndex(maze, x, y) { return y * maze.w + x; }
 export function inBounds(maze, x, y) { return x >= 0 && y >= 0 && x < maze.w && y < maze.h; }
 export function cellAt(maze, x, y) { return maze.cells[cellIndex(maze, x, y)]; }
 
-// Open neighbours of a cell (no wall between), as {x, y, dir}.
-export function openNeighbours(maze, x, y) {
+// Open neighbours of a cell (no wall between), as {x, y, dir}. The
+// optional blocked set holds closed shifting-gate edges (hunters plan
+// around the bars; the keeper's own route maths ignores them).
+export function openNeighbours(maze, x, y, blocked = null) {
   const cell = cellAt(maze, x, y);
   const out = [];
   for (const d of DIRS) {
     if (!cell.walls[d.name] && inBounds(maze, x + d.dx, y + d.dy)) {
+      if (blocked && blocked.has(edgeKey(x, y, x + d.dx, y + d.dy))) continue;
       out.push({ x: x + d.dx, y: y + d.dy, dir: d.name });
     }
   }
@@ -35,14 +39,14 @@ export function isOpen(maze, x, y, dirName) {
 }
 
 // Breadth-first distances from one cell to everywhere reachable.
-export function bfsDistances(maze, sx, sy) {
+export function bfsDistances(maze, sx, sy, blocked = null) {
   const dist = new Int32Array(maze.w * maze.h).fill(-1);
   const queue = [[sx, sy]];
   dist[cellIndex(maze, sx, sy)] = 0;
   for (let head = 0; head < queue.length; head++) {
     const [x, y] = queue[head];
     const d = dist[cellIndex(maze, x, y)];
-    for (const n of openNeighbours(maze, x, y)) {
+    for (const n of openNeighbours(maze, x, y, blocked)) {
       const i = cellIndex(maze, n.x, n.y);
       if (dist[i] === -1) { dist[i] = d + 1; queue.push([n.x, n.y]); }
     }
@@ -51,14 +55,14 @@ export function bfsDistances(maze, sx, sy) {
 }
 
 // Shortest path as a list of cells from (sx,sy) to (tx,ty), inclusive.
-export function findPath(maze, sx, sy, tx, ty) {
+export function findPath(maze, sx, sy, tx, ty, blocked = null) {
   if (sx === tx && sy === ty) return [{ x: sx, y: sy }];
   const prev = new Int32Array(maze.w * maze.h).fill(-2);
   const queue = [[sx, sy]];
   prev[cellIndex(maze, sx, sy)] = -1;
   for (let head = 0; head < queue.length; head++) {
     const [x, y] = queue[head];
-    for (const n of openNeighbours(maze, x, y)) {
+    for (const n of openNeighbours(maze, x, y, blocked)) {
       const i = cellIndex(maze, n.x, n.y);
       if (prev[i] !== -2) continue;
       prev[i] = cellIndex(maze, x, y);
@@ -283,6 +287,59 @@ export function generateLevel(def, seed, levelIndex = 0) {
     if (best) sentrySpawns.push({ x: best.x, y: best.y, kind: 'boss' });
   }
 
+  // Shifting gates (level 3+): 2-4 paired iron gates on corridor edges,
+  // alternating open/closed every eight seconds. They never sit on the
+  // start, exit or key mouths, and because they always reopen, the
+  // key-to-exit route can be delayed but never broken.
+  const gates = [];
+  if (levelIndex >= 2) {
+    const gateCount = 2 + (levelIndex >= 10 ? 1 : 0) + (levelIndex >= 18 ? 1 : 0);
+    const degree = (c) => DIRS.filter((d) => !cellAt(maze, c.x, c.y).walls[d.name]).length;
+    const special = new Set([start, exit, ...keys].map((c) => cellIndex(maze, c.x, c.y)));
+    const edges = [];
+    for (const c of maze.cells) {
+      for (const d of [DIR_BY_NAME.E, DIR_BY_NAME.S]) {
+        const nx = c.x + d.dx, ny = c.y + d.dy;
+        if (!inBounds(maze, nx, ny) || c.walls[d.name]) continue;
+        if (special.has(cellIndex(maze, c.x, c.y)) || special.has(cellIndex(maze, nx, ny))) continue;
+        if (degree(c) < 2 || degree({ x: nx, y: ny }) < 2) continue;
+        if (distFromStart[cellIndex(maze, c.x, c.y)] < 4) continue;
+        edges.push({ ax: c.x, ay: c.y, bx: nx, by: ny, dir: d.name, roll: rng() });
+      }
+    }
+    edges.sort((a, b) => b.roll - a.roll);
+    const gateCells = new Set();
+    for (const e of edges) {
+      if (gates.length >= gateCount) break;
+      const ka = cellIndex(maze, e.ax, e.ay), kb = cellIndex(maze, e.bx, e.by);
+      if (gateCells.has(ka) || gateCells.has(kb)) continue;
+      gateCells.add(ka); gateCells.add(kb);
+      const group = gates.length % 2;
+      gates.push({
+        ...e, group, key: edgeKey(e.ax, e.ay, e.bx, e.by),
+        open: group === 0, anim: group === 0 ? 1 : 0,
+      });
+    }
+  }
+
+  // Portal pair (level 5+): cyan and magenta folds in far-apart dead
+  // ends. Optional shortcuts — the honest route never needs them.
+  let portals = null;
+  if (levelIndex >= 4) {
+    const cyan = pickFarCell(maze, distFromStart, [start], used, rng, true);
+    if (cyan) {
+      used.add(cellIndex(maze, cyan.x, cyan.y));
+      const magenta = pickFarCell(maze, distFromStart, [start, cyan, exit], used, rng, true);
+      if (magenta) {
+        used.add(cellIndex(maze, magenta.x, magenta.y));
+        portals = [
+          { x: cyan.x, y: cyan.y, color: 'cyan' },
+          { x: magenta.x, y: magenta.y, color: 'magenta' },
+        ];
+      }
+    }
+  }
+
   // Par: the honest route start -> keys (nearest order) -> exit, with slack.
   const route = [start];
   const remaining = [...keys];
@@ -305,7 +362,7 @@ export function generateLevel(def, seed, levelIndex = 0) {
 
   return {
     ...maze, start, exit, keys, gems, pickups, traps, braziers,
-    shrines, charms, fireflies, sentrySpawns,
+    shrines, charms, fireflies, sentrySpawns, gates, portals,
     parMoves: Math.round(parMoves * 1.55), parTime,
     seed,
   };

@@ -1,4 +1,4 @@
-// The eighteen medals: earned live during the run, toasted the moment
+// The twenty-four medals: earned live during the run, toasted the moment
 // they land, and laid out lit-or-dim on the results screen. Awarding
 // logic lives in main.js; this file is the catalogue.
 
@@ -21,6 +21,12 @@ export const MEDALS = [
   { id: 'oil-keeper',     name: 'Oil Keeper',    glyph: '✧', color: '#ffb347', desc: 'Clear a level with 70% oil' },
   { id: 'ghost-beater',   name: 'Ghost Beater',   glyph: '☾', color: '#aee6ff', desc: 'Beat the rival to the exit' },
   { id: 'zone-clear',     name: 'Zone Clear',     glyph: '★', color: '#ffd76a', desc: 'Escape a boss gate level' },
+  { id: 'gate-runner',    name: 'Gate Runner',    glyph: '⚿', color: '#ffb3b3', desc: 'Slip 3 closing gates' },
+  { id: 'portal-hopper',  name: 'Portal Hopper',  glyph: '◐', color: '#5ff2ff', desc: 'Fold through 3 portals' },
+  { id: 'combo-king',     name: 'Combo King',     glyph: '♔', color: '#ffd76a', desc: 'Reach a x5 combo chain' },
+  { id: 'deep-diver',     name: 'Deep Diver',     glyph: '▼', color: '#7fd4ff', desc: 'Reach Depth 8 in Endless' },
+  { id: 'daily-keeper',   name: 'Daily Keeper',   glyph: '☀', color: '#ffe9a8', desc: 'Finish the Daily Maze' },
+  { id: 'rush-royalty',   name: 'Rush Royalty',   glyph: '♛', color: '#ff8aa0', desc: 'Clear 3 Boss Rush gates' },
 ];
 
 export const MEDAL_BY_ID = Object.fromEntries(MEDALS.map((m) => [m.id, m]));

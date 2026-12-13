@@ -1,7 +1,7 @@
-// LANTERNFALL main: game state, input, the frame loop, level flow, event
-// handling (sounds, callouts, run log), boss phases, shrine dilemmas,
-// charms, medals, escape streaks, the ghost rival, and the screenshot
-// staging hooks.
+// LANTERNFALL main: game state, input, the frame loop, level flow across
+// the four modes, event handling (sounds, callouts, run log), boss
+// phases, shrine dilemmas, charms, medals, escape streaks, the ghost
+// rival, shifting gates, portal pairs, and the screenshot staging hooks.
 
 import { LAYOUT, TILE, CELL, LEVELS, KEY_NAMES, KEY_COLORS, TUNING, formatTime } from './config.js';
 import { generateLevel, findPath, bfsDistances, cellIndex } from './maze-gen.js';
@@ -12,9 +12,11 @@ import { drawHUD } from './hud.js';
 import { drawTitle, drawLevelCard, drawResults } from './screens.js';
 import { initAudio, setMuted, isMuted, sfx, startAmbience, stopAmbience } from './audio.js';
 import { CHARMS, CHARM_BY_ID, hasCharm } from './charms.js';
-import { MEDAL_BY_ID } from './medals.js';
+import { MEDALS, MEDAL_BY_ID } from './medals.js';
 import { bossForZone } from './bosses.js';
 import { dilemmaFor } from './shrines.js';
+import { MODES, defForStage, levelIndexForStage, modeStageCount, seedForStage } from './modes.js';
+import { updateGates, gateCountdown, gateOnEdge, gateBlocked, portalAt, portalPair } from './gates.js';
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
@@ -22,6 +24,8 @@ const statusEl = document.getElementById('status');
 
 const G = {
   screen: 'title', paused: false, time: 0,
+  mode: 'campaign', stage: 0, whatsNew: '',
+  gateClock: 0, portalCd: 0, portalUses: 0, gateSlips: 0,
   levelIndex: 0, def: LEVELS[0], maze: null, player: null, sentries: [],
   explored: new Uint8Array(0), cam: { x: 0, y: 0 },
   particles: [], rings: [], floaters: [], torchSpots: [],
@@ -87,6 +91,7 @@ function comboScore(base, x, y, color = '#ffe9a8') {
     : G.comboCount >= 6 ? 3
     : G.comboCount >= 3 ? 2 : 1;
   G.bestComboMult = Math.max(G.bestComboMult, G.comboMult);
+  if (G.comboMult >= 5) awardMedal('combo-king');
   const added = Math.round(base * G.comboMult);
   G.score += added;
   floater(G, x, y, G.comboMult > 1 ? `+${added} ×${G.comboMult}` : `+${added}`,
@@ -312,7 +317,10 @@ G.onEnterCell = (x, y) => {
   const maze = G.maze;
 
   for (const gem of maze.gems) {
-    if (!gem.taken && gem.x === x && gem.y === y) {
+    // Gem Magnet: gems in the neighbouring cells fly to the lantern.
+    const inReach = gem.x === x && gem.y === y
+      || (hasCharm(G, 'gem-magnet') && Math.abs(gem.x - x) + Math.abs(gem.y - y) === 1);
+    if (!gem.taken && inReach) {
       gem.taken = true;
       G.gemsGot += 1;
       const value = Math.round(TUNING.gemScore * (hasCharm(G, 'greedy-eye') ? 1.5 : 1));
@@ -352,7 +360,8 @@ G.onEnterCell = (x, y) => {
     if (item.taken || item.x !== x || item.y !== y) continue;
     item.taken = true;
     if (item.kind === 'oil') {
-      G.oil = Math.min(100, G.oil + TUNING.oilPerFlask);
+      const refill = TUNING.oilPerFlask * (hasCharm(G, 'ember-heart') ? 1.6 : 1);
+      G.oil = Math.min(100, G.oil + refill);
       floater(G, x, y - 0.55, '+OIL', '#ffb347');
       sfx.oil();
       logEvent('Oil flask — lantern refilled');
@@ -447,6 +456,53 @@ G.onEnterCell = (x, y) => {
       for (const s of G.sentries) s.alertCell = { x, y };
       showCallout('ALARM BELL!', 'Every hunter heard that', '#ffb347', 1.8);
       logEvent('Alarm bell rung — hunters coming');
+    }
+  }
+
+  // Gate slip: crossing a shifting gate in its last moments before the
+  // bars fall pays a bonus (the previous trail cell names the edge).
+  const prevCell = G.pathTrail[G.pathTrail.length - 2];
+  if (prevCell && Math.abs(prevCell.x - x) + Math.abs(prevCell.y - y) === 1) {
+    const dirName = x > prevCell.x ? 'E' : x < prevCell.x ? 'W' : y > prevCell.y ? 'S' : 'N';
+    const gate = gateOnEdge(maze, prevCell.x, prevCell.y, dirName);
+    if (gate && gate.open && gateCountdown(G) <= TUNING.gateSlipWindow) {
+      G.gateSlips += 1;
+      const base = TUNING.gateSlipScore * (hasCharm(G, 'gate-warden') ? 2 : 1);
+      const value = comboScore(base, x, y - 0.9, '#8fe388');
+      floater(G, x, y - 1.5, 'SLIPPED THROUGH!', '#8fe388');
+      sfx.nearMiss();
+      logEvent(`Slipped a closing gate +${value}`);
+      if (G.gateSlips >= 3) awardMedal('gate-runner');
+    }
+  }
+
+  // Portal pair: stepping in folds the keeper to the twin dead end.
+  const portal = portalAt(maze, x, y);
+  if (portal && G.portalCd <= 0 && G.screen === 'play') {
+    const twin = portalPair(maze, portal);
+    if (twin) {
+      G.portalCd = hasCharm(G, 'portal-pearl') ? 0.8 : TUNING.portalCooldown;
+      G.portalUses += 1;
+      burst(G, x, y - 0.2, 34, portal.color === 'cyan' ? '#35e0ff' : '#ff5fd2', 3, 0.9);
+      ringFx(G, x, y, 1.9, portal.color === 'cyan' ? '#35e0ff' : '#ff5fd2');
+      const p = G.player;
+      p.cx = p.tx = twin.x; p.cy = p.ty = twin.y;
+      p.px = twin.x; p.py = twin.y; p.moving = false; p.t = 0;
+      G.pathTrail.push({ x: twin.x, y: twin.y });
+      revealAround(twin.x, twin.y, TUNING.revealRadius * 1.2);
+      burst(G, twin.x, twin.y - 0.2, 34, twin.color === 'cyan' ? '#35e0ff' : '#ff5fd2', 3, 0.9);
+      ringFx(G, twin.x, twin.y, 1.9, twin.color === 'cyan' ? '#35e0ff' : '#ff5fd2');
+      const base = TUNING.portalScore * (hasCharm(G, 'portal-pearl') ? 2 : 1);
+      comboScore(base, twin.x, twin.y - 0.9, twin.color === 'cyan' ? '#aef4ff' : '#ffd2f2');
+      sfx.portal();
+      showCallout('PORTAL!', 'Cyan ⇄ magenta — the maze folds in on itself',
+        twin.color === 'cyan' ? '#aef4ff' : '#ffd2f2', 1.9);
+      logEvent(`Portal fold (${portal.color} → ${twin.color})`);
+      if (G.portalUses >= 3) awardMedal('portal-hopper');
+      snapCamera();
+      // Pickups/traps at the far end still trigger (cooldown stops bounce).
+      G.onEnterCell(twin.x, twin.y);
+      return;
     }
   }
 
@@ -638,11 +694,25 @@ function updateStreak(dt) {
 }
 
 // ---------- level flow ----------
-function loadLevel(index, seedOverride = null) {
-  G.levelIndex = index;
-  G.def = LEVELS[index];
-  const seed = seedOverride ?? (G.runSeed + index * 7919);
-  G.maze = generateLevel(G.def, seed, index);
+// Load one gate of the current mode: the mode picks the definition,
+// campaign index and seed (daily is date-locked, endless synthesises
+// depths past level 24, boss rush jumps gate to gate).
+function loadStage(stage, seedOverride = null) {
+  G.stageFrozen = false;
+  G.stage = stage;
+  G.levelIndex = levelIndexForStage(G.mode, stage);
+  G.def = defForStage(G.mode, stage);
+  const seed = seedOverride ?? seedForStage(G.mode, stage, G.runSeed);
+  G.maze = generateLevel(G.def, seed, G.levelIndex);
+  if (G.mode === 'endless' && stage >= 7) awardMedal('deep-diver');
+  G.gateClock = 0;
+  G.portalCd = 0;
+  const extras = [];
+  if ((G.maze.gates || []).length > 0) extras.push(`${G.maze.gates.length} shifting gates`);
+  if (G.maze.portals) extras.push('a cyan ⇄ magenta portal pair');
+  G.whatsNew = extras.length
+    ? `${G.def.whatsNew} Watch for ${extras.join(' and ')}.`
+    : G.def.whatsNew;
   G.player = createPlayer(G.maze.start);
   G.sentries = createSentries(G.maze);
   G.bossDef = G.def.boss ? bossForZone(G.def.zone) : null;
@@ -701,7 +771,13 @@ function loadLevel(index, seedOverride = null) {
   updateObjectives();
   snapCamera();
   startAmbience(G.def.zone);
-  statusEl.textContent = `Level ${index + 1}: ${G.def.name}. ${G.def.whatsNew}`;
+  statusEl.textContent = `${G.def.name}. ${G.whatsNew}`;
+}
+
+// Direct campaign load (staging + playtests): stage == level index.
+function loadLevel(index, seedOverride = null) {
+  G.mode = 'campaign';
+  loadStage(index, seedOverride);
 }
 
 function resetRunSystems() {
@@ -720,11 +796,13 @@ function resetRunSystems() {
   G.firefliesGot = 0; G.firefliesTotal = 0;
   G.comboCount = 0; G.comboMult = 1; G.comboT = 0; G.bestComboMult = 1;
   G.bossStuns = 0; G.shrineChoices = 0; G.crumbsDroppedTotal = 0;
+  G.portalUses = 0; G.gateSlips = 0; G.portalCd = 0; G.gateClock = 0;
   G.secondWindUsed = false;
   G.zoneTimes = [0, 0, 0, 0, 0, 0];
 }
 
-function startRun() {
+function startRun(mode = G.mode || 'campaign') {
+  G.mode = mode;
   G.runSeed = (Math.random() * 900000 + 1000) | 0;
   G.score = 0;
   G.lives = TUNING.startLives;
@@ -738,7 +816,7 @@ function startRun() {
   G.results = null;
   G.paused = false;
   resetRunSystems();
-  loadLevel(0);
+  loadStage(0);
   G.screen = 'card';
   G.cardT = 0;
 }
@@ -779,6 +857,7 @@ function levelClear() {
   G.objectives[0].done = true;
   G.score += bonus;
   G.levelsCleared += 1;
+  if (G.mode === 'bossrush' && G.levelsCleared >= 3) awardMedal('rush-royalty');
   G.totalTime += G.levelTime;
   G.zoneTimes[G.def.zone] += G.levelTime;
   G.totalMoves += G.moves;
@@ -809,11 +888,15 @@ function finishRun(escaped) {
     G.totalGems += G.gemsGot;
     G.totalKeys += G.keysGot;
   }
+  if (escaped && G.mode === 'daily') awardMedal('daily-keeper');
   const score = G.score;
+  // Grade bars scale with the mode's length (6-gate modes score less).
+  const sBar = G.mode === 'campaign' || G.mode === 'endless' ? 30000 : 11000;
+  const aBar = G.mode === 'campaign' || G.mode === 'endless' ? 20000 : 7000;
   let grade = 'C';
-  if (escaped && score >= 30000) grade = 'S';
-  else if (escaped || score >= 20000) grade = 'A';
-  else if (score >= 10000 || G.levelsCleared >= 12) grade = 'B';
+  if (escaped && score >= sBar) grade = 'S';
+  else if (escaped || score >= aBar) grade = 'A';
+  else if (score >= aBar / 2 || G.levelsCleared >= 3) grade = 'B';
   const newBest = score > G.best;
   if (newBest) { G.best = score; saveBest(); }
   G.results = {
@@ -826,6 +909,7 @@ function finishRun(escaped) {
     bossStuns: G.bossStuns, nearMisses: G.nearMissTotal,
     shrineChoices: G.shrineChoices, bestStreak: G.bestStreak,
     fireflies: G.firefliesTotal, bestCombo: G.bestComboMult,
+    mode: G.mode, portals: G.portalUses, gateSlips: G.gateSlips,
     zoneTimes: [...G.zoneTimes],
   };
   G.shrineModal = null;
@@ -892,11 +976,13 @@ window.addEventListener('keydown', (e) => {
 
   if (e.code === 'KeyM') { setMuted(!isMuted()); return; }
   if (G.screen === 'title') {
-    if (e.code === 'Enter' || e.code === 'Space') startRun();
+    const modePick = { Digit1: 0, Digit2: 1, Digit3: 2, Digit4: 3 }[e.code];
+    if (modePick !== undefined) { G.mode = MODES[modePick].id; sfx.click(); }
+    else if (e.code === 'Enter' || e.code === 'Space') startRun(G.mode);
     return;
   }
   if (G.screen === 'results') {
-    if (e.code === 'Enter') startRun();
+    if (e.code === 'Enter') startRun(G.mode);
     if (e.code === 'Escape') { G.screen = 'title'; stopAmbience(); }
     return;
   }
@@ -948,7 +1034,8 @@ canvas.addEventListener('click', (e) => {
   for (const b of G.buttons) {
     if (pos.x >= b.x && pos.x <= b.x + b.w && pos.y >= b.y && pos.y <= b.y + b.h) {
       sfx.click();
-      if (b.action === 'start' || b.action === 'restart') startRun();
+      if (b.action === 'start' || b.action === 'restart') startRun(G.mode);
+      else if (b.action.startsWith('mode:')) G.mode = b.action.slice(5);
       else if (b.action === 'menu') { G.screen = 'title'; stopAmbience(); }
       else if (b.action === 'shrine0') chooseShrine(0);
       else if (b.action === 'shrine1') chooseShrine(1);
@@ -994,8 +1081,9 @@ function frame(ts) {
     G.cardT += dt;
     updateParticles(G, dt);
     if (G.cardT >= 3.4) descend();
-  } else if (G.screen === 'play' && !G.paused && G.shrineModal) {
-    // The dilemma freezes the maze; only particles drift behind the modal.
+  } else if (G.screen === 'play' && !G.paused && (G.shrineModal || G.stageFrozen)) {
+    // The dilemma (or a staged screenshot) freezes the maze; only
+    // particles drift behind it.
     updateParticles(G, dt);
   } else if (G.screen === 'play' && !G.paused) {
     G.levelTime += dt;
@@ -1018,6 +1106,17 @@ function frame(ts) {
     for (const slick of G.slicks) slick.t -= dt;
     G.slicks = G.slicks.filter((s) => s.t > 0);
     for (const trap of G.maze.traps) if (trap.cooldown > 0) trap.cooldown -= dt;
+    if (G.portalCd > 0) G.portalCd -= dt;
+    if (updateGates(G, dt)) {
+      sfx.gateShift();
+      const nearGate = (G.maze.gates || []).some((gate) =>
+        Math.hypot((gate.ax + gate.bx) / 2 - G.player.px,
+          (gate.ay + gate.by) / 2 - G.player.py) <= 8);
+      if (nearGate) {
+        showCallout('GATES SHIFTING!', 'The iron bars trade places — mind the countdown', '#ffb347', 1.8);
+        logEvent('Shifting gates flipped');
+      }
+    }
     updatePlayer(G, dt, heldDir());
     if (G.screen === 'play' && !G.shrineModal) {
       updateSentries(G, dt);
@@ -1031,9 +1130,9 @@ function frame(ts) {
     updateParticles(G, dt);
     updateCamera(dt);
     if (G.clearT >= 2.2) {
-      if (G.levelIndex >= LEVELS.length - 1) finishRun(true);
+      if (G.stage + 1 >= modeStageCount(G.mode)) finishRun(true);
       else {
-        loadLevel(G.levelIndex + 1);
+        loadStage(G.stage + 1);
         G.screen = 'card';
         G.cardT = 0;
       }
@@ -1053,30 +1152,37 @@ function frame(ts) {
 requestAnimationFrame(frame);
 
 // ---------- screenshot staging (deterministic scenes, real game state) ----------
-function stageBase(levelIndex, seed) {
+function stageBase(mode, stage, seed) {
+  G.mode = mode;
   G.runSeed = seed;
   G.score = 0; G.lives = TUNING.startLives; G.oil = 100;
   G.crumbsLeft = TUNING.startBreadcrumbs;
   G.breakerCharges = TUNING.startBreakerCharges;
   G.totalTime = 0; G.totalMoves = 0; G.totalGems = 0; G.totalKeys = 0;
-  G.levelsCleared = levelIndex; G.damageTaken = 0;
+  G.levelsCleared = stage; G.damageTaken = 0;
   G.stunnedTotal = 0; G.wallsBrokenTotal = 0;
   G.fullLog = [];
   G.paused = false;
   resetRunSystems();
-  loadLevel(levelIndex, seed);
+  loadStage(stage, seed);
   G.screen = 'play';
+  G.stageFrozen = true; // frozen moment: hunters hold their marks
 }
 
 // Give the staged keeper a believable run history: charms carried, medals
-// earned, tool charges spent down a little.
-function stageHistory({ charms = [], medals = [], nearMisses = 0, bossStuns = 0, shrines = 0, bestStreak = 0 }) {
+// earned, tool charges spent down a little, gates slipped, portals used.
+function stageHistory({
+  charms = [], medals = [], nearMisses = 0, bossStuns = 0, shrines = 0,
+  bestStreak = 0, portalUses = 0, gateSlips = 0,
+}) {
   G.charms = [...charms];
   G.medals = [...medals];
   G.nearMissTotal = nearMisses;
   G.bossStuns = bossStuns;
   G.shrineChoices = shrines;
   G.bestStreak = bestStreak;
+  G.portalUses = portalUses;
+  G.gateSlips = gateSlips;
   G.toolCharges = { leap: 2, smoke: 2, echo: 2, slick: 3 };
   G.crumbsDroppedTotal = 9;
 }
@@ -1086,6 +1192,18 @@ function placeSentry(s, cell, state, dir = 'E') {
   Object.assign(s, {
     cx: cell.x, cy: cell.y, tx: cell.x, ty: cell.y,
     px: cell.x, py: cell.y, state, dir, path: [], stunT: 0,
+  });
+}
+
+// Place a hunter at a fractional offset from the keeper so the chase
+// composition is exact and nobody clips the frame edge.
+function placeSentryOffset(s, playerCell, dx, dy, state, dir = 'E') {
+  if (!s) return;
+  const cell = clampCell({ x: playerCell.x + dx, y: playerCell.y + dy });
+  Object.assign(s, {
+    px: playerCell.x + dx, py: playerCell.y + dy,
+    cx: cell.x, cy: cell.y, tx: cell.x, ty: cell.y,
+    dir, stunT: 0, state, path: [],
   });
 }
 
@@ -1124,8 +1242,8 @@ function revealToFraction(path, fraction) {
   }
 }
 
-// Stage the R3 systems: some fireflies already freed (orbiting swarm),
-// one cage still waiting near the action, and a live combo chain.
+// Stage fireflies already freed (orbiting swarm), one cage still waiting
+// near the action, and a live combo chain.
 function stageFirefliesCombo(freed, comboCount, cageCell = null) {
   const flies = G.maze.fireflies || [];
   flies.forEach((fly, i) => { fly.taken = i < freed; });
@@ -1164,301 +1282,307 @@ function dirBetween(a, b) {
   return b.x > a.x ? 'E' : b.x < a.x ? 'W' : b.y > a.y ? 'S' : 'N';
 }
 
-function stageCover(seed = 26810631) {
-  stageBase(11, seed); // Level 12 — Bellkeeper's Deep (Flooded Crypt boss)
+// Pick the keeper's staged cell along the exit route: the first cell
+// (searching back from the exit) where the zoomed camera frames the
+// keeper centre-stage with room for hunters on every side — and, when
+// asked, the exit portal itself inside the frame.
+function pickStageCell(path, minBack, maxBack, needExit = true) {
+  const screenX = (cx) => LAYOUT.maze.x + cellToWorldX(cx) - G.cam.x;
+  const screenY = (cy) => LAYOUT.maze.y + cellToWorldY(cy) - G.cam.y;
+  for (let back = minBack; back <= maxBack; back++) {
+    const cell = path[Math.max(0, path.length - 1 - back)];
+    const next = path[Math.min(path.length - 1, path.length - back)];
+    placePlayer(cell, dirBetween(cell, next));
+    snapCamera();
+    const px = screenX(cell.x), py = screenY(cell.y);
+    const ex = screenX(G.maze.exit.x), ey = screenY(G.maze.exit.y);
+    const keeperFramed = px >= 560 && px <= 730 && py >= 330 && py <= 460;
+    const exitFramed = ex >= 340 && ex <= 990 && ey >= 170 && ey <= 550
+      && (Math.abs(ex - 640) > 280 || ey > 280);
+    if (keeperFramed && (!needExit || exitFramed)) return cell;
+  }
+  const cell = path[Math.max(0, path.length - 1 - minBack)];
+  const next = path[Math.min(path.length - 1, path.length - minBack)];
+  placePlayer(cell, dirBetween(cell, next));
+  snapCamera();
+  return cell;
+}
+
+function clampCell(cell) {
+  return {
+    x: Math.max(0, Math.min(G.maze.w - 1, Math.round(cell.x))),
+    y: Math.max(0, Math.min(G.maze.h - 1, Math.round(cell.y))),
+  };
+}
+
+// Move the first shifting gate onto a real open corridor edge near a
+// target cell, frozen mid-flip or counting down, for the screenshot.
+function stageGateNear(target, { open = true, anim = 1, countdown = 3 } = {}) {
+  const maze = G.maze;
+  if (!maze.gates || maze.gates.length === 0) return;
+  let best = null;
+  let bestDist = Infinity;
+  for (const c of maze.cells) {
+    for (const d of [{ name: 'E', dx: 1, dy: 0 }, { name: 'S', dx: 0, dy: 1 }]) {
+      const nx = c.x + d.dx, ny = c.y + d.dy;
+      if (nx >= maze.w || ny >= maze.h || c.walls[d.name]) continue;
+      const dist = Math.hypot((c.x + nx) / 2 - target.x, (c.y + ny) / 2 - target.y);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = { ax: c.x, ay: c.y, bx: nx, by: ny, dir: d.name };
+      }
+    }
+  }
+  if (!best) return;
+  const gate = maze.gates[0];
+  Object.assign(gate, best, { group: 0, open, anim });
+  gate.key = `${Math.min(best.ax, best.bx)},${Math.min(best.ay, best.by)}>${Math.max(best.ax, best.bx)},${Math.max(best.ay, best.by)}`;
+  // Shared clock: group 0 open for the first half-period.
+  G.gateClock = open
+    ? TUNING.gatePeriod - countdown
+    : TUNING.gatePeriod + (TUNING.gatePeriod - countdown);
+  revealAround(Math.round((best.ax + best.bx) / 2), Math.round((best.ay + best.by) / 2), 2.2);
+}
+
+// Pin the portal pair to chosen cells so both folds read in frame.
+function stagePortals(cyanCell, magentaCell) {
+  G.maze.portals = [
+    { ...clampCell(cyanCell), color: 'cyan' },
+    { ...clampCell(magentaCell), color: 'magenta' },
+  ];
+  G.portalCd = 0;
+  for (const portal of G.maze.portals) revealAround(portal.x, portal.y, 2.4);
+}
+
+// COVER — Ember Halls boss gate, warm copper and gold: big keeper, the
+// Cinder Tyrant close behind, a shifting gate mid-flip, the portal pair,
+// exit pillar lit, combo x5. Pops warm against the teal clone field.
+function stageCover(seed = 2739) {
+  stageBase('campaign', 3, seed); // Level 4 — Gate of Cinders (boss)
   const maze = G.maze;
   const path = findPath(maze, maze.start.x, maze.start.y, maze.exit.x, maze.exit.y);
-  const at = (back) => path[Math.max(0, path.length - 1 - back)];
-  const playerCell = at(4);
   maze.keys.forEach((k) => { k.taken = true; });
   G.keysGot = maze.keys.length;
   G.exitOpen = true;
   collectSomeGems(0.62);
-  placePlayer(playerCell, dirBetween(playerCell, at(3)));
-  G.pathTrail = path.slice(0, path.length - 4).map((c) => ({ ...c }));
+  const playerCell = pickStageCell(path, 3, 20, true);
+  G.pathTrail = path.slice(0, path.indexOf(playerCell)).map((c) => ({ ...c }));
   revealToFraction(path, 0.80);
   revealAround(maze.exit.x, maze.exit.y, 3.6);
-  // The Drowned Bellkeeper close behind-left, guard already cracked.
-  // Offset placement guarantees boss and keeper never overlap on screen.
   const boss = G.sentries.find((s) => s.kind === 'boss');
-  if (boss) {
-    Object.assign(boss, {
-      px: playerCell.x - 3.7, py: playerCell.y + 1.5,
-      cx: playerCell.x - 4, cy: playerCell.y + 2,
-      tx: playerCell.x - 4, ty: playerCell.y + 2,
-      dir: 'E', stunT: 0, state: 'hunt', path: [],
-      guard: 65, bossPhase: 2,
-    });
-  }
+  placeSentryOffset(boss, playerCell, -3.1, 1.4, 'hunt', 'E');
+  if (boss) { boss.guard = 65; boss.bossPhase = 2; }
   const stalkers = G.sentries.filter((s) => s.kind === 'stalker');
-  if (stalkers[0]) {
-    Object.assign(stalkers[0], {
-      px: playerCell.x - 5.4, py: playerCell.y - 2.3,
-      cx: playerCell.x - 5, cy: playerCell.y - 2,
-      tx: playerCell.x - 5, ty: playerCell.y - 2,
-      dir: 'E', stunT: 0, state: 'hunt', path: [],
-    });
-  }
-  if (stalkers[1]) {
-    Object.assign(stalkers[1], {
-      px: playerCell.x + 5.8, py: playerCell.y + 2.9,
-      cx: playerCell.x + 6, cy: playerCell.y + 3,
-      tx: playerCell.x + 6, ty: playerCell.y + 3,
-      dir: 'W', stunT: 0, state: 'hunt', path: [],
-    });
-  }
-  // Stalkers already know the scent; no alert callout may steal the shot.
+  placeSentryOffset(stalkers[0], playerCell, -4.3, -1.8, 'hunt', 'E');
   for (const s of stalkers) if (s) s.alertedOnce = true;
   G.alertCalloutCd = 99;
   const wardens = G.sentries.filter((s) => s.kind === 'warden');
-  if (wardens[0]) {
-    Object.assign(wardens[0], {
-      px: playerCell.x - 6.3, py: playerCell.y - 0.4,
-      cx: playerCell.x - 6, cy: playerCell.y,
-      tx: playerCell.x - 6, ty: playerCell.y, dir: 'E', stunT: 0, state: 'chase',
-    });
-  }
-  if (wardens[1]) {
-    Object.assign(wardens[1], {
-      px: playerCell.x + 6.4, py: playerCell.y + 0.7,
-      cx: playerCell.x + 6, cy: playerCell.y + 1,
-      tx: playerCell.x + 6, ty: playerCell.y + 1, dir: 'W', stunT: 0, state: 'chase',
-    });
-  }
-  const wraiths = G.sentries.filter((s) => s.kind === 'wraith');
-  if (wraiths[0]) {
-    Object.assign(wraiths[0], {
-      px: playerCell.x - 4.2, py: playerCell.y + 2.5,
-      cx: playerCell.x - 4, cy: playerCell.y + 3,
-      tx: playerCell.x - 4, ty: playerCell.y + 3, dir: 'E', stunT: 0,
-    });
-  }
-  for (const sh of maze.shrines) sh.used = true; // bargains already struck
-  // Ghost rival Wren a few cells ahead, racing for the same gate.
-  if (G.rival) {
-    const rivalIdx = Math.max(0, path.length - 3);
-    G.rival.dist = rivalIdx;
-    G.rival.px = path[rivalIdx].x;
-    G.rival.py = path[rivalIdx].y;
-    G.rival.dir = dirBetween(path[rivalIdx], path[rivalIdx + 1]);
-    G.rival.progress = rivalIdx / Math.max(1, path.length - 1);
-  }
-  G.playerProgress = 0.88;
+  placeSentryOffset(wardens[0], playerCell, 3.2, -2.2, 'chase', 'W');
+  placeSentryOffset(wardens[1], playerCell, -4.2, 0.0, 'chase', 'E');
+  for (const sh of maze.shrines) sh.used = true;
+  stageGateNear({ x: playerCell.x + 1.6, y: playerCell.y + 1.4 },
+    { open: true, anim: 0.45, countdown: 1 });
+  stagePortals(
+    { x: playerCell.x + 4.2, y: playerCell.y + 0.9 },
+    { x: playerCell.x + 3.3, y: playerCell.y + 2.4 },
+  );
   G.breadcrumbs = path.filter((_, i) => i % 4 === 2).slice(-8).map((c) => ({ x: c.x, y: c.y }));
   G.crumbsLeft = 6;
   G.breakerCharges = 2;
   G.slicks = [{ x: playerCell.x - 2, y: playerCell.y + 2, t: 12 }];
-  // Three fireflies freed and orbiting, a fourth cage waiting by the
-  // route, and a x5 combo chain mid-flight.
-  stageFirefliesCombo(3, 11, { x: playerCell.x + 5, y: playerCell.y - 2 });
+  stageFirefliesCombo(3, 11, clampCell({ x: playerCell.x - 1.4, y: playerCell.y + 2.6 }));
   stageHistory({
-    charms: ['swift-wick', 'iron-heart', 'greedy-eye', 'deep-lantern', 'echo-ear', 'lucky-coin'],
-    medals: ['first-light', 'portal-keeper', 'untouched', 'speedrunner', 'boss-stunner', 'close-shave', 'escape-artist', 'charm-collector'],
-    nearMisses: 7, bossStuns: 1, shrines: 4, bestStreak: 6,
+    charms: ['swift-wick', 'iron-heart', 'greedy-eye', 'deep-lantern', 'portal-pearl', 'gate-warden'],
+    medals: ['first-light', 'portal-keeper', 'untouched', 'speedrunner', 'boss-stunner', 'close-shave', 'charm-collector', 'gate-runner', 'combo-king'],
+    nearMisses: 5, bossStuns: 1, shrines: 2, bestStreak: 6, portalUses: 4, gateSlips: 4,
   });
   G.streakCount = 6;
-  G.oil = 78; G.lives = 4; G.score = 18450;
-  G.levelTime = 44; G.moves = 121;
+  G.oil = 78; G.lives = 4; G.score = 12450;
+  G.levelTime = 41; G.moves = 118;
   G.objectives[3].done = true;
   G.log = [
-    { t: '0:15', text: 'Crystal Key found (3/3)' },
-    { t: '0:21', text: 'Firefly freed (3/5)' },
-    { t: '0:28', text: 'Boss guard cracked (phase 2)' },
-    { t: '0:34', text: 'Oil slick poured behind you' },
-    { t: '0:40', text: 'Rival Wren is ahead — race!' },
-    { t: '0:44', text: 'Near miss +250 · combo ×5' },
+    { t: '0:14', text: 'Silver Key found (2/2)' },
+    { t: '0:20', text: 'Portal fold (cyan → magenta)' },
+    { t: '0:27', text: 'Boss guard cracked (phase 2)' },
+    { t: '0:33', text: 'Slipped a closing gate +300' },
+    { t: '0:38', text: 'Firefly freed (3/5)' },
+    { t: '0:41', text: 'Near miss +1250 · combo ×5' },
   ];
   updateObjectives();
   snapCamera();
   burst(G, maze.exit.x, maze.exit.y, 34, '#ffd76a', 2.8, 1.2);
-  burst(G, playerCell.x, playerCell.y, 20, '#5ff2d8', 2.2, 0.9);
-  prewarm();
+  burst(G, playerCell.x, playerCell.y, 20, '#ffb347', 2.2, 0.9);
+  prewarm(3);
   floater(G, playerCell.x + 0.7, playerCell.y - 1.15, '+250 ×5', '#ffd76a');
   pushToast({
-    title: 'MEDAL — Boss Stunner',
-    sub: 'Flash a boss warden · +150',
-    color: '#ff8a8a', medal: MEDAL_BY_ID['boss-stunner'],
+    title: 'MEDAL — Gate Runner',
+    sub: 'Slip 3 closing gates · +150',
+    color: '#ffb3b3', medal: MEDAL_BY_ID['gate-runner'],
   });
   G.toasts[0].t = 0.8;
-  showCallout('EXIT OPEN!', 'Combo ×5 — the Bellkeeper is right behind you', '#ffd76a', 3);
+  showCallout('EXIT OPEN!', 'Combo ×5 — Tyrant right behind you', '#ffd76a', 3);
   G.callout.t = 0.55;
 }
 
-function stageObservatory(seed = 4084438) {
-  stageBase(18, seed); // Level 19 — Telescope Row (Gilded Observatory)
+// FLOODED — teal crypt in the rain: the keeper has just folded through
+// the magenta portal, wraith and stalker closing with alert badges,
+// rival Wren racing, a shifting gate counting down.
+function stageFlooded(seed = 1074) {
+  stageBase('campaign', 9, seed); // Level 10 — Lilywater Maze (rival)
   const maze = G.maze;
-  const keyPath = findPath(maze, maze.start.x, maze.start.y, maze.keys[2].x, maze.keys[2].y);
-  const at = (back) => keyPath[Math.max(0, keyPath.length - 1 - back)];
-  const playerCell = at(4);
+  const path = findPath(maze, maze.start.x, maze.start.y, maze.exit.x, maze.exit.y);
   maze.keys[0].taken = true;
   maze.keys[1].taken = true;
   G.keysGot = 2;
   collectSomeGems(0.55);
-  placePlayer(playerCell, dirBetween(playerCell, at(3)));
-  revealToFraction(keyPath, 0.68);
+  const playerCell = pickStageCell(path, 5, 22, false);
+  G.pathTrail = path.slice(0, path.indexOf(playerCell)).map((c) => ({ ...c }));
+  revealToFraction(path, 0.72);
   revealAround(maze.keys[2].x, maze.keys[2].y, 3.2);
-  // Echo Bell reveal + Smoke Veil ghosting + compass arrow, all live.
-  G.echoT = 4.2;
-  G.smokeT = 3.1;
   G.compassT = 2.6;
   G.compassCd = 6;
   G.compassTarget = maze.keys[2];
-  G.breadcrumbs = keyPath.filter((_, i) => i % 3 === 1).slice(-8).map((c) => ({ x: c.x, y: c.y }));
-  G.crumbsLeft = 5;
-  G.slicks = [{ x: at(6).x, y: at(6).y, t: 11 }];
-  stageFirefliesCombo(2, 6, { x: playerCell.x + 4, y: playerCell.y + 2 });
-  const stalkers = G.sentries.filter((s) => s.kind === 'stalker');
-  placeSentry(stalkers[0], at(8), 'hunt', dirBetween(at(8), at(7)));
-  placeSentry(stalkers[1], at(12), 'hunt', dirBetween(at(12), at(11)));
+  stagePortals(
+    { x: playerCell.x - 4.2, y: playerCell.y + 2.3 },
+    { x: playerCell.x, y: playerCell.y },
+  );
+  stageGateNear({ x: playerCell.x + 2.4, y: playerCell.y - 1.6 },
+    { open: true, anim: 1, countdown: 3 });
   const wraiths = G.sentries.filter((s) => s.kind === 'wraith');
-  if (wraiths[0]) {
-    Object.assign(wraiths[0], {
-      px: playerCell.x + 2.6, py: playerCell.y - 2.1,
-      cx: playerCell.x + 3, cy: playerCell.y - 2,
-      tx: playerCell.x + 3, ty: playerCell.y - 2, dir: 'W', stunT: 0,
-    });
-  }
-  if (wraiths[1]) {
-    Object.assign(wraiths[1], {
-      px: playerCell.x - 3.1, py: playerCell.y + 2.4,
-      cx: playerCell.x - 3, cy: playerCell.y + 2,
-      tx: playerCell.x - 3, ty: playerCell.y + 2, dir: 'E', stunT: 0,
-    });
-  }
+  placeSentryOffset(wraiths[0], playerCell, 2.7, -2.0, 'hunt', 'W');
+  const stalkers = G.sentries.filter((s) => s.kind === 'stalker');
+  placeSentryOffset(stalkers[0], playerCell, -3.4, 1.6, 'hunt', 'E');
+  placeSentryOffset(stalkers[1], playerCell, 3.6, 2.3, 'hunt', 'W');
+  for (const s of stalkers) if (s) s.alertedOnce = true;
+  G.alertCalloutCd = 99;
   const wardens = G.sentries.filter((s) => s.kind === 'warden');
-  placeSentry(wardens[0], at(16), 'patrol', dirBetween(at(16), at(15)));
-  if (wardens[1]) {
-    Object.assign(wardens[1], {
-      px: playerCell.x + 4.8, py: playerCell.y + 2.5,
-      cx: playerCell.x + 5, cy: playerCell.y + 3,
-      tx: playerCell.x + 5, ty: playerCell.y + 3, dir: 'W', stunT: 0, state: 'patrol',
-    });
-  }
-  // Smoke means hunters prowl where the keeper vanished, not at the keeper.
-  for (const s of G.sentries) s.lastKnown = { x: at(9).x, y: at(9).y };
+  placeSentryOffset(wardens[0], playerCell, -4.2, -2.3, 'chase', 'E');
+  placeSentryOffset(wardens[1], playerCell, 4.0, -0.3, 'patrol', 'W');
   if (G.rival) {
+    G.rival.px = playerCell.x - 3.8;
+    G.rival.py = playerCell.y - 0.1;
+    G.rival.dir = 'E';
     G.rival.progress = 0.62;
     G.rival.dist = Math.floor(G.rival.path.length * 0.62);
-    // The ghost rival drifts through the same star-chart hall, in frame.
-    G.rival.px = playerCell.x - 4.9;
-    G.rival.py = playerCell.y - 2.2;
-    G.rival.dir = 'E';
   }
   G.playerProgress = 0.58;
+  G.breadcrumbs = path.filter((_, i) => i % 3 === 1).slice(-8).map((c) => ({ x: c.x, y: c.y }));
+  G.crumbsLeft = 5;
+  G.slicks = [{ x: playerCell.x - 2, y: playerCell.y + 1, t: 11 }];
+  stageFirefliesCombo(2, 6, clampCell({ x: playerCell.x + 4.0, y: playerCell.y - 2.4 }));
   stageHistory({
-    charms: ['swift-wick', 'greedy-eye', 'soft-boots', 'echo-ear', 'thorn-charm', 'quiet-step', 'golden-touch'],
-    medals: ['first-light', 'portal-keeper', 'speedrunner', 'gem-hoarder', 'boss-stunner', 'close-shave', 'flash-master', 'breacher', 'toolbox', 'charm-collector'],
-    nearMisses: 9, bossStuns: 3, shrines: 6, bestStreak: 7,
+    charms: ['swift-wick', 'greedy-eye', 'soft-boots', 'echo-ear', 'portal-pearl', 'north-star', 'gem-magnet'],
+    medals: ['first-light', 'portal-keeper', 'speedrunner', 'gem-hoarder', 'boss-stunner', 'close-shave', 'flash-master', 'breacher', 'toolbox', 'portal-hopper'],
+    nearMisses: 8, bossStuns: 2, shrines: 4, bestStreak: 7, portalUses: 6, gateSlips: 3,
   });
   G.streakCount = 3;
-  G.oil = 64; G.lives = 3; G.score = 24780;
-  G.levelTime = 49; G.moves = 141;
+  G.oil = 64; G.lives = 3; G.score = 18900;
+  G.levelTime = 52; G.moves = 143;
   G.damageThisLevel = true;
   G.log = [
-    { t: '0:14', text: 'Silver Key found (2/3)' },
-    { t: '0:22', text: 'Wraith drifted through a wall' },
-    { t: '0:31', text: 'Echo bell rung — map lit' },
-    { t: '0:38', text: 'Smoke veil — hunters blinded' },
-    { t: '0:44', text: 'Firefly freed (2/5)' },
-    { t: '0:49', text: 'Crystal Key echoing nearby' },
+    { t: '0:16', text: 'Silver Key found (2/3)' },
+    { t: '0:25', text: 'Wraith drifted through a wall' },
+    { t: '0:34', text: 'Shifting gates flipped' },
+    { t: '0:42', text: 'Slipped a closing gate +150' },
+    { t: '0:48', text: 'Firefly freed (2/5)' },
+    { t: '0:52', text: 'Portal fold (cyan → magenta)' },
   ];
   updateObjectives();
   snapCamera();
-  ringFx(G, playerCell.x, playerCell.y, 4.6, '#7fe8ff');
-  burst(G, playerCell.x, playerCell.y, 24, '#c9d6ea', 2, 0.9, 3.2);
-  prewarm();
-  floater(G, playerCell.x + 1.5, playerCell.y - 1.3, '+150 ×3', '#ffd76a');
+  burst(G, playerCell.x, playerCell.y - 0.2, 36, '#ff5fd2', 3, 1);
+  ringFx(G, playerCell.x, playerCell.y, 2.1, '#ff5fd2');
+  burst(G, playerCell.x - 4.2, playerCell.y + 2.3, 22, '#35e0ff', 2.4, 0.9);
+  prewarm(3.6);
+  floater(G, playerCell.x + 0.8, playerCell.y - 1.2, '+300 ×3', '#ffd2f2');
   pushToast({
-    title: 'MEDAL — Full Toolbox',
-    sub: 'Use all 8 tools in a run · +150',
-    color: '#7fe8ff', medal: MEDAL_BY_ID.toolbox,
+    title: 'MEDAL — Portal Hopper',
+    sub: 'Fold through 3 portals · +150',
+    color: '#5ff2ff', medal: MEDAL_BY_ID['portal-hopper'],
   });
   G.toasts[0].t = 0.8;
-  showCallout('ECHO BELL!', 'Keys, traps and shrines lit — smoke hides you', '#7fe8ff', 3);
+  showCallout('PORTAL!', 'Cyan ⇄ magenta folds the maze', '#ffd2f2', 3);
   G.callout.t = 0.55;
 }
 
-function stageCrystal(seed = 1885129) {
-  stageBase(14, seed); // Level 15 — Prism Shrine (Crystal Deep)
+// OBSERVATORY — BOSS RUSH gate 5: the Starless Astronomer, a gate
+// mid-flip, both portals in frame, mode chip up top. Bright and tidy.
+function stageObservatory(seed = 1037) {
+  stageBase('bossrush', 4, seed); // Gate 5 — The Starless Dome (boss)
   const maze = G.maze;
-  const shrine = maze.shrines[0];
-  const path = findPath(maze, maze.start.x, maze.start.y, shrine.x, shrine.y) || [shrine];
-  const at = (back) => path[Math.max(0, path.length - 1 - back)];
+  const path = findPath(maze, maze.start.x, maze.start.y, maze.exit.x, maze.exit.y);
   maze.keys[0].taken = true;
   maze.keys[1].taken = true;
   G.keysGot = 2;
   collectSomeGems(0.6);
-  // Keeper stands before the shrine; the choice cards sit at the bottom
-  // of a live, bright chase scene (no dark full-screen modal).
-  const playerCell = at(3);
-  placePlayer(playerCell, dirBetween(playerCell, at(2)));
-  revealToFraction(path, 0.72);
-  revealAround(shrine.x, shrine.y, 5.4);
-  revealAround(maze.keys[2].x, maze.keys[2].y, 3);
-  stageFirefliesCombo(4, 11, { x: playerCell.x - 5, y: playerCell.y + 1 });
-  const stalkers = G.sentries.filter((s) => s.kind === 'stalker');
-  if (stalkers[0]) {
-    Object.assign(stalkers[0], {
-      px: playerCell.x - 3.8, py: playerCell.y + 1.6,
-      cx: playerCell.x - 4, cy: playerCell.y + 2,
-      tx: playerCell.x - 4, ty: playerCell.y + 2,
-      dir: 'E', stunT: 0, state: 'hunt', path: [],
-    });
-  }
-  placeSentry(stalkers[1], at(11), 'hunt', dirBetween(at(11), at(10)));
-  const wardens = G.sentries.filter((s) => s.kind === 'warden');
-  placeSentry(wardens[0], at(13), 'chase', dirBetween(at(13), at(12)));
+  const playerCell = pickStageCell(path, 3, 20, false);
+  G.pathTrail = path.slice(0, path.indexOf(playerCell)).map((c) => ({ ...c }));
+  revealToFraction(path, 0.78);
+  revealAround(maze.keys[2].x, maze.keys[2].y, 3.2);
+  const boss = G.sentries.find((s) => s.kind === 'boss');
+  placeSentryOffset(boss, playerCell, -3.2, 1.3, 'hunt', 'E');
+  if (boss) { boss.guard = 65; boss.bossPhase = 2; }
   const wraiths = G.sentries.filter((s) => s.kind === 'wraith');
-  if (wraiths[0]) {
-    Object.assign(wraiths[0], {
-      px: playerCell.x + 3.4, py: playerCell.y - 2.4,
-      cx: playerCell.x + 3, cy: playerCell.y - 2,
-      tx: playerCell.x + 3, ty: playerCell.y - 2, dir: 'W', stunT: 0,
-    });
+  placeSentryOffset(wraiths[0], playerCell, 3.2, 2.0, 'hunt', 'W');
+  placeSentryOffset(wraiths[1], playerCell, 4.1, -0.2, 'hunt', 'W');
+  const stalkers = G.sentries.filter((s) => s.kind === 'stalker');
+  placeSentryOffset(stalkers[0], playerCell, -4.1, -2.3, 'hunt', 'E');
+  placeSentryOffset(stalkers[1], playerCell, 4.0, -2.0, 'hunt', 'W');
+  for (const s of stalkers) if (s) s.alertedOnce = true;
+  G.alertCalloutCd = 99;
+  const wardens = G.sentries.filter((s) => s.kind === 'warden');
+  placeSentryOffset(wardens[0], playerCell, -0.9, 2.7, 'chase', 'N');
+  if (G.rival) {
+    G.rival.px = playerCell.x - 4.0;
+    G.rival.py = playerCell.y - 0.6;
+    G.rival.dir = 'E';
+    G.rival.progress = 0.71;
+    G.rival.dist = Math.floor(G.rival.path.length * 0.71);
   }
-  if (wraiths[1]) {
-    Object.assign(wraiths[1], {
-      px: playerCell.x - 4.4, py: playerCell.y - 1.8,
-      cx: playerCell.x - 4, cy: playerCell.y - 2,
-      tx: playerCell.x - 4, ty: playerCell.y - 2, dir: 'E', stunT: 0,
-    });
-  }
+  G.playerProgress = 0.66;
+  stageGateNear({ x: playerCell.x + 1.7, y: playerCell.y + 1.3 },
+    { open: true, anim: 0.5, countdown: 8 });
+  stagePortals(
+    { x: playerCell.x - 4.3, y: playerCell.y + 2.2 },
+    { x: playerCell.x + 1.7, y: playerCell.y + 2.2 },
+  );
   G.breadcrumbs = path.filter((_, i) => i % 4 === 1).slice(-7).map((c) => ({ x: c.x, y: c.y }));
   G.crumbsLeft = 7;
   G.breakerCharges = 3;
+  stageFirefliesCombo(4, 11, clampCell({ x: playerCell.x - 2.2, y: playerCell.y - 2.6 }));
   stageHistory({
-    charms: ['iron-heart', 'deep-lantern', 'second-wind', 'miser-knot', 'thorn-charm', 'lucky-coin'],
-    medals: ['first-light', 'portal-keeper', 'untouched', 'gem-hoarder', 'boss-stunner', 'close-shave', 'escape-artist', 'charm-collector', 'shrine-devotee'],
-    nearMisses: 6, bossStuns: 2, shrines: 5, bestStreak: 5,
+    charms: ['iron-heart', 'deep-lantern', 'second-wind', 'miser-knot', 'thorn-charm', 'gate-warden', 'wraith-ward', 'ember-heart'],
+    medals: ['first-light', 'portal-keeper', 'untouched', 'gem-hoarder', 'boss-stunner', 'boss-banisher', 'close-shave', 'escape-artist', 'charm-collector', 'gate-runner', 'combo-king', 'rush-royalty'],
+    nearMisses: 9, bossStuns: 5, shrines: 3, bestStreak: 8, portalUses: 7, gateSlips: 6,
   });
-  G.streakCount = 2;
-  G.oil = 84; G.lives = 3; G.score = 19860;
-  G.levelTime = 63; G.moves = 176;
+  G.streakCount = 5;
+  G.oil = 82; G.lives = 3; G.score = 26400;
+  G.levelTime = 47; G.moves = 132;
   G.log = [
-    { t: '0:16', text: 'Silver Key found (2/3)' },
-    { t: '0:27', text: 'Charm found: Thorn Charm' },
-    { t: '0:36', text: 'Wraith drifted through a wall' },
-    { t: '0:47', text: 'Firefly freed (4/5)' },
-    { t: '0:55', text: 'Near miss +1250 · combo ×5' },
-    { t: '1:03', text: 'A shrine offers a bargain' },
+    { t: '0:12', text: 'Silver Key found (2/3)' },
+    { t: '0:21', text: 'Boss guard cracked (phase 2)' },
+    { t: '0:29', text: 'Portal fold (magenta → cyan)' },
+    { t: '0:36', text: 'Slipped a closing gate +300' },
+    { t: '0:42', text: 'Firefly freed (4/5)' },
+    { t: '0:47', text: 'Shifting gates flipped' },
   ];
   updateObjectives();
   snapCamera();
-  G.cam.y += 96; // lift the chase above the bottom choice cards
-  burst(G, shrine.x, shrine.y - 0.4, 34, '#b18cff', 2.6, 1);
-  ringFx(G, shrine.x, shrine.y, 2.2, '#b18cff');
-  prewarm();
+  burst(G, playerCell.x, playerCell.y, 22, '#ffd76a', 2.4, 0.9);
+  ringFx(G, playerCell.x + 1.7, playerCell.y + 1.3, 2, '#ffb347');
+  prewarm(3);
   floater(G, playerCell.x + 0.7, playerCell.y - 1.15, '+750 ×5', '#ffd76a');
-  // The dilemma cards over the live, bright maze.
-  shrine.used = true;
-  G.shrineModal = {
-    shrine,
-    dilemma: dilemmaFor(maze.seed + shrine.x * 7 + shrine.y * 13, G.levelIndex),
-  };
+  pushToast({
+    title: 'MEDAL — Rush Royalty',
+    sub: 'Clear 3 Boss Rush gates · +150',
+    color: '#ff8aa0', medal: MEDAL_BY_ID['rush-royalty'],
+  });
+  G.toasts[0].t = 0.8;
+  showCallout('GATES SHIFTING!', 'Gate 5 — the Astronomer hunts', '#ffb347', 3);
+  G.callout.t = 0.55;
 }
 
 function stageResults() {
-  stageBase(23, 7817); // Level 24 — Lanternfall, for THE ESCAPE map
+  stageBase('campaign', 23, 7817); // Level 24 — Lanternfall, for THE ESCAPE map
   const maze = G.maze;
   const trail = [{ ...maze.start }];
   let cursor = maze.start;
@@ -1471,7 +1595,7 @@ function stageResults() {
   maze.keys.forEach((k) => { k.taken = true; });
   G.keysGot = maze.keys.length;
   G.exitOpen = true;
-  G.score = 34280;
+  G.score = 36840;
   G.best = 29140;
   G.levelsCleared = 24;
   G.totalTime = 2146; G.totalMoves = 4318; G.totalGems = 412;
@@ -1479,44 +1603,50 @@ function stageResults() {
   G.stunnedTotal = 48; G.wallsBrokenTotal = 11;
   stageHistory({
     charms: ['swift-wick', 'iron-heart', 'greedy-eye', 'deep-lantern', 'soft-boots',
-      'second-wind', 'miser-knot', 'echo-ear', 'thorn-charm'],
+      'second-wind', 'miser-knot', 'echo-ear', 'thorn-charm', 'portal-pearl', 'gate-warden'],
     medals: ['first-light', 'portal-keeper', 'untouched', 'speedrunner', 'gem-hoarder',
       'boss-stunner', 'boss-banisher', 'close-shave', 'escape-artist', 'flash-master',
-      'breacher', 'toolbox', 'charm-collector'],
+      'breacher', 'toolbox', 'charm-collector', 'gate-runner', 'portal-hopper', 'combo-king'],
     nearMisses: 14, bossStuns: 9, shrines: 11, bestStreak: 8,
+    portalUses: 9, gateSlips: 7,
   });
   G.zoneTimes = [286, 324, 371, 358, 392, 415];
   G.firefliesTotal = 94;
   G.bestComboMult = 5;
   G.fullLog = [
     { t: '4:12', text: 'L4 Boss banished: Cinder Tyrant' },
-    { t: '9:03', text: 'L8 Medal earned: Escape Artist' },
+    { t: '9:03', text: 'L8 Slipped a closing gate +300' },
     { t: '13:47', text: 'L12 Near miss +1250 · combo ×5' },
-    { t: '18:22', text: 'L16 All fireflies free' },
+    { t: '18:22', text: 'L16 Portal fold (cyan → magenta)' },
     { t: '23:15', text: 'L19 Echo bell rung — map lit' },
     { t: '27:40', text: 'L21 Ghost rival beaten +400' },
     { t: '32:08', text: 'L24 Crystal Key found (3/3)' },
     { t: '35:46', text: 'L24 Escaped the labyrinth' },
   ];
   G.results = {
-    escaped: true, grade: 'S', score: 34280, newBest: true,
+    escaped: true, grade: 'S', score: 36840, newBest: true,
     time: 2146, moves: 4318, gems: 412, keys: 61, damage: 5,
     levelsCleared: 24, stunned: 48, wallsBroken: 11,
     medals: [...G.medals], charms: [...G.charms],
     bossStuns: 9, nearMisses: 14, shrineChoices: 11, bestStreak: 8,
-    fireflies: 94, bestCombo: 5,
+    fireflies: 94, bestCombo: 5, mode: 'campaign',
+    portals: 9, gateSlips: 7,
     zoneTimes: [...G.zoneTimes],
   };
   G.screen = 'results';
 }
 
 const STAGES = {
-  cover: stageCover, observatory: stageObservatory,
-  crystal: stageCrystal, shrine: stageCrystal, results: stageResults,
+  cover: stageCover, flooded: stageFlooded,
+  observatory: stageObservatory, results: stageResults,
 };
 window.__stage = (name, seed) => { if (STAGES[name]) STAGES[name](seed); };
 window.__game = G;
-window.__lanternfall = { G, startRun, loadLevel, TOOLS, chooseShrine, awardMedal, grantCharm };
+window.__lanternfall = {
+  G, startRun, loadLevel, loadStage, TOOLS, chooseShrine, awardMedal,
+  grantCharm, MODES, CHARMS, MEDALS, gateBlocked, updateGates, gateCountdown,
+  findPath,
+};
 
 const shotParam = new URLSearchParams(window.location.search).get('shot');
 if (shotParam && STAGES[shotParam]) STAGES[shotParam]();

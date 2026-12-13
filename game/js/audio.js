@@ -109,6 +109,16 @@ export const sfx = {
   boss() { tone(55, 1.0, { type: 'sawtooth', gain: 0.20, slideTo: 41 }); tone(82.5, 0.9, { type: 'square', gain: 0.08, delay: 0.1 }); noise(0.8, { gain: 0.08, lowpass: 260 }); },
   nearMiss() { tone(1318, 0.14, { gain: 0.11 }); tone(1760, 0.2, { gain: 0.11, delay: 0.07 }); },
   rival() { [659, 587, 659].forEach((f, i) => tone(f, 0.22, { type: 'triangle', gain: 0.10, delay: i * 0.11 })); },
+  gateShift() {
+    noise(0.5, { gain: 0.16, lowpass: 500, sweepTo: 140 });
+    tone(98, 0.5, { type: 'triangle', gain: 0.16, slideTo: 65 });
+    tone(1244, 0.18, { type: 'square', gain: 0.05, delay: 0.32 });
+  },
+  portal() {
+    tone(523, 0.45, { type: 'sine', gain: 0.14, slideTo: 1568 });
+    tone(1568, 0.4, { type: 'sine', gain: 0.10, slideTo: 523, delay: 0.16 });
+    noise(0.5, { gain: 0.08, lowpass: 7000, sweepTo: 900 });
+  },
 };
 
 // A low two-oscillator drone whose pitch darkens as the keeper descends.

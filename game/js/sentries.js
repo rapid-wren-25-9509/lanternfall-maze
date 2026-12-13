@@ -8,6 +8,7 @@ import { findPath, cellAt } from './maze-gen.js';
 import { hurtPlayer } from './player.js';
 import { hasCharm } from './charms.js';
 import { BOSS_MAX_GUARD } from './bosses.js';
+import { closedGateEdges, gateBlocked } from './gates.js';
 
 export const SENTRY_NAMES = {
   warden: 'Warden', stalker: 'Stalker', wraith: 'Wraith', boss: 'Boss Warden',
@@ -38,7 +39,7 @@ function speedOf(G, s) {
   if (s.kind === 'warden') base = s.state === 'chase' ? TUNING.wardenChaseSpeed : TUNING.wardenSpeed;
   else if (s.kind === 'stalker') base = TUNING.stalkerSpeed * (hasCharm(G, 'quiet-step') ? 0.9 : 1);
   else if (s.kind === 'boss') base = TUNING.bossSpeed + (s.bossPhase - 1) * 0.38;
-  else base = TUNING.wraithSpeed;
+  else base = TUNING.wraithSpeed * (hasCharm(G, 'wraith-ward') ? 0.7 : 1);
   base *= (G.sentrySpeedMul || 1);
   if (s.kind === 'warden') base *= (G.wardenSpeedMul || 1);
   if (s.slowT > 0) base *= 0.45; // skidding through an oil slick
@@ -48,6 +49,7 @@ function speedOf(G, s) {
 // Clear line of sight along a row or column, walls checked cell by cell.
 function canSeePlayer(G, s) {
   if (G.smokeT > 0) return false; // the veil hides the keeper completely
+  if (s.cx < 0 || s.cy < 0 || s.cx >= G.maze.w || s.cy >= G.maze.h) return false;
   const p = G.player;
   const dx = p.cx - s.cx, dy = p.cy - s.cy;
   if (dx !== 0 && dy !== 0) return false;
@@ -59,13 +61,16 @@ function canSeePlayer(G, s) {
   let x = s.cx, y = s.cy;
   for (let i = 0; i < dist; i++) {
     if (cellAt(G.maze, x, y).walls[dirName]) return false;
+    if (gateBlocked(G.maze, x, y, dirName)) return false; // iron bars hide you
     x += stepX; y += stepY;
   }
   return true;
 }
 
 function setPath(G, s, gx, gy) {
-  const path = findPath(G.maze, s.tx, s.ty, gx, gy);
+  // Hunters plan around closed shifting gates; if the bars cut every
+  // route they wait for the flip instead of walking through iron.
+  const path = findPath(G.maze, s.tx, s.ty, gx, gy, closedGateEdges(G.maze));
   s.path = path ? path.slice(1) : [];
 }
 

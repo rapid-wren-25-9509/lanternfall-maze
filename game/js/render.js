@@ -4,8 +4,9 @@
 // slicks, the ghost rival, exit portal, lantern fog, particles, and the
 // shared icon/panel painters the HUD and screens reuse.
 
-import { LAYOUT, TILE, CELL, ZONES, tileHash } from './config.js';
+import { LAYOUT, TILE, CELL, ZONES, TUNING, tileHash } from './config.js';
 import { CHARM_BY_ID, hasCharm } from './charms.js';
+import { gateCountdown } from './gates.js';
 
 export const FONTS = {
   title: '700 64px Georgia, "Times New Roman", serif',
@@ -49,25 +50,34 @@ function spawnAmbient(G, dt) {
   const top = (G.cam.y / TILE - 1.5) / 2;
   const wCells = view.w / CELL + 2;
   const hCells = view.h / CELL + 2;
-  const rate = zone.particle === 'ember' ? 26 : zone.particle === 'ripple' ? 22 : 17;
-  if (Math.random() < rate * dt && G.particles.length < 520) {
+  // R4 ambient life, bigger: ember rain falling through the warm halls,
+  // rain streaks over the flooded crypt, crystal motes, star drift.
+  const rate = zone.particle === 'ember' ? 44 : zone.particle === 'ripple' ? 40 : 26;
+  if (Math.random() < rate * dt && G.particles.length < 640) {
     const x = left + Math.random() * wCells;
     const y = top + Math.random() * hCells;
-    const kind = zone.particle;
+    let kind = zone.particle;
+    if (kind === 'ripple' && Math.random() < 0.55) kind = 'rain';
     const colors = {
-      ember: '#ffb347', petal: '#ffb3d9', ripple: '#5ff2d8',
+      ember: '#ffb347', petal: '#ffb3d9', ripple: '#5ff2d8', rain: '#aee6ff',
       sparkle: '#aee6ff', starmote: '#ffe9a8', mote: '#e6ccff',
     };
+    const emberFall = kind === 'ember' && Math.random() < 0.6;
     G.particles.push({
-      x, y, kind,
-      vx: kind === 'ember' ? (Math.random() - 0.5) * 0.25
-        : kind === 'ripple' ? 0 : (Math.random() - 0.5) * 0.35,
-      vy: kind === 'ember' ? -0.55 - Math.random() * 0.5
-        : kind === 'petal' ? 0.22 + Math.random() * 0.25
-        : kind === 'ripple' ? 0 : (Math.random() - 0.5) * 0.3,
-      life: kind === 'ripple' ? 1.8 : 2.4 + Math.random() * 2.2, maxLife: 4,
+      x, y: kind === 'rain' || emberFall ? top - 0.4 : y, kind,
+      vx: kind === 'rain' ? -0.9 : kind === 'ember' ? (Math.random() - 0.5) * 0.3
+        : kind === 'ripple' ? 0 : (Math.random() - 0.5) * 0.4,
+      vy: kind === 'rain' ? 5.2 + Math.random() * 1.6
+        : emberFall ? 0.85 + Math.random() * 0.7
+        : kind === 'ember' ? -0.6 - Math.random() * 0.55
+        : kind === 'petal' ? 0.26 + Math.random() * 0.3
+        : kind === 'ripple' ? 0 : (Math.random() - 0.5) * 0.36,
+      life: kind === 'ripple' ? 1.8 : kind === 'rain' ? 1.6 : 2.6 + Math.random() * 2.4,
+      maxLife: 4,
       color: colors[kind] || '#e6ccff',
-      size: kind === 'petal' ? 3.4 : 2.4, grav: kind === 'ember' ? -0.35 : 0,
+      size: kind === 'petal' ? 4.6 : kind === 'ember' ? 3.7
+        : kind === 'starmote' || kind === 'sparkle' ? 3.4 : 3,
+      grav: kind === 'ember' && !emberFall ? -0.35 : 0,
       ambient: true, twinkle: Math.random() * Math.PI * 2,
     });
   }
@@ -986,16 +996,16 @@ function drawFloorTile(ctx, zone, tx, ty, px, py) {
     }
   }
 
-  // No per-tile grout grid (R3): only a faint seam on cell centres and a
-  // couple of worn flecks, so corridors read as one continuous floor.
+  // No per-tile grout grid (R3/R4): only a whisper of a seam on cell
+  // centres, so corridors read as one continuous floor at the new zoom.
   if (cellTile) {
-    ctx.strokeStyle = 'rgba(0,0,0,0.14)';
+    ctx.strokeStyle = 'rgba(0,0,0,0.07)';
     ctx.lineWidth = 1;
     ctx.strokeRect(px + 0.5, py + 0.5, TILE - 1, TILE - 1);
   }
-  if (h >= 0.45 && h < 0.68) {
-    ctx.fillStyle = 'rgba(255,255,255,0.05)';
-    ctx.fillRect(px + 4 + h * 20, py + 5 + ((h * 97) % 16), 3, 3);
+  if (h >= 0.5 && h < 0.6) {
+    ctx.fillStyle = 'rgba(255,255,255,0.04)';
+    ctx.fillRect(px + 4 + h * 24, py + 5 + ((h * 97) % 20), 4, 4);
   }
   if (cellTile && h > 0.96) {
     // worn rune circle decal
@@ -1080,7 +1090,7 @@ function drawWallTile(ctx, G, zone, tx, ty, px, py, torchSpots, bakeFlames = tru
 function drawWallProp(ctx, zone, x, y, h, time) {
   ctx.save();
   ctx.translate(x, y);
-  ctx.scale(1.4, 1.4); // props grew with the R3 zoom
+  ctx.scale(1.75, 1.75); // props grew with the R4 zoom
   if (zone.id === 'flooded') {
     if (h < 0.5) {
       // drowned statue head with gold circlet, weeping water
@@ -1239,13 +1249,13 @@ function drawExitPortal(ctx, G, zone) {
   const open = G.exitOpen;
   ctx.save();
   ctx.translate(x, y);
-  ctx.scale(1.28, 1.28);
+  ctx.scale(1.85, 1.85);
   if (open) {
     // light pillar — tall and bright so the exit reads from anywhere
     const beam = ctx.createLinearGradient(0, -260, 0, 10);
     beam.addColorStop(0, 'rgba(255,215,106,0)');
-    beam.addColorStop(0.6, 'rgba(255,215,106,0.22)');
-    beam.addColorStop(1, 'rgba(255,215,106,0.5)');
+    beam.addColorStop(0.6, 'rgba(255,215,106,0.34)');
+    beam.addColorStop(1, 'rgba(255,215,106,0.68)');
     ctx.fillStyle = beam;
     ctx.beginPath();
     ctx.moveTo(-15, 8); ctx.lineTo(-34, -260); ctx.lineTo(34, -260); ctx.lineTo(15, 8);
@@ -1335,7 +1345,7 @@ function drawTrap(ctx, G, trap) {
   const x = cellToWorldX(trap.x), y = cellToWorldY(trap.y);
   ctx.save();
   ctx.translate(x, y);
-  ctx.scale(1.3, 1.3);
+  ctx.scale(1.6, 1.6);
   if (trap.kind === 'spikes') {
     ctx.fillStyle = trap.armed ? '#3d4457' : '#2c3142';
     roundRect(ctx, -16, -12, 32, 24, 4); ctx.fill();
@@ -1389,19 +1399,19 @@ function drawPickup(ctx, G, item) {
   const y = cellToWorldY(item.y) + Math.sin(G.time * 3 + item.x * 1.7 + item.y * 2.3) * 2.2;
   ctx.save();
   ctx.fillStyle = 'rgba(255,233,168,0.18)';
-  ctx.beginPath(); ctx.ellipse(x, y + 17, 17, 6, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(x, y + 21, 21, 7.5, 0, 0, Math.PI * 2); ctx.fill();
   if (item.kind === 'gem') {
     const colors = ['#6ee7ff', '#c99aff', '#7fe8a8', '#ffb3d9'];
-    drawGemIcon(ctx, x, y, 14, colors[Math.abs(item.x * 3 + item.y) % colors.length]);
-  } else if (item.kind === 'heart') drawHeartIcon(ctx, x, y, 13.5);
-  else if (item.kind === 'oil') drawOilIcon(ctx, x, y, 14.5);
-  else if (item.kind === 'breaker') drawHammerIcon(ctx, x, y, 14.5);
-  else if (item.kind === 'crumbs') drawCrumbIcon(ctx, x, y, 14.5);
-  else if (item.kind === 'hourglass') drawHourglassIcon(ctx, x, y, 14.5);
-  else if (item.kind === 'leap') drawBootIcon(ctx, x, y, 14.5);
-  else if (item.kind === 'smoke') drawSmokeIcon(ctx, x, y, 14.5);
-  else if (item.kind === 'echo') drawBellIcon(ctx, x, y, 14.5);
-  else if (item.kind === 'slick') drawSlickIcon(ctx, x, y, 14.5);
+    drawGemIcon(ctx, x, y, 17.5, colors[Math.abs(item.x * 3 + item.y) % colors.length]);
+  } else if (item.kind === 'heart') drawHeartIcon(ctx, x, y, 17);
+  else if (item.kind === 'oil') drawOilIcon(ctx, x, y, 18);
+  else if (item.kind === 'breaker') drawHammerIcon(ctx, x, y, 18);
+  else if (item.kind === 'crumbs') drawCrumbIcon(ctx, x, y, 18);
+  else if (item.kind === 'hourglass') drawHourglassIcon(ctx, x, y, 18);
+  else if (item.kind === 'leap') drawBootIcon(ctx, x, y, 18);
+  else if (item.kind === 'smoke') drawSmokeIcon(ctx, x, y, 18);
+  else if (item.kind === 'echo') drawBellIcon(ctx, x, y, 18);
+  else if (item.kind === 'slick') drawSlickIcon(ctx, x, y, 18);
   ctx.restore();
 }
 
@@ -1411,7 +1421,7 @@ export function drawShrine(ctx, G, shrine, zone) {
   const x = cellToWorldX(shrine.x), y = cellToWorldY(shrine.y);
   ctx.save();
   ctx.translate(x, y);
-  ctx.scale(1.22, 1.22);
+  ctx.scale(1.5, 1.5);
   shadow(ctx, 0, 17, 18);
   if (!shrine.used) {
     const glow = ctx.createRadialGradient(0, -8, 2, 0, -8, 46);
@@ -1539,16 +1549,16 @@ export function drawFireflySwarm(ctx, G, keeperX, keeperY) {
   const count = Math.min(8, G.firefliesGot || 0);
   for (let i = 0; i < count; i++) {
     const a = G.time * 1.9 + (i * Math.PI * 2) / Math.max(1, count);
-    const rx = 46 + Math.sin(G.time * 2.6 + i * 1.7) * 7;
+    const rx = 58 + Math.sin(G.time * 2.6 + i * 1.7) * 8;
     const fx = keeperX + Math.cos(a) * rx;
-    const fy = keeperY - 26 + Math.sin(a) * 20 + Math.sin(G.time * 5 + i * 2.3) * 4;
-    const glow = ctx.createRadialGradient(fx, fy, 1, fx, fy, 19);
+    const fy = keeperY - 32 + Math.sin(a) * 25 + Math.sin(G.time * 5 + i * 2.3) * 5;
+    const glow = ctx.createRadialGradient(fx, fy, 1, fx, fy, 24);
     glow.addColorStop(0, 'rgba(230,255,160,0.85)');
     glow.addColorStop(1, 'rgba(216,255,138,0)');
     ctx.fillStyle = glow;
-    ctx.beginPath(); ctx.arc(fx, fy, 19, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(fx, fy, 24, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = '#f4ffb8';
-    ctx.beginPath(); ctx.arc(fx, fy, 3.6, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(fx, fy, 4.6, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = 'rgba(255,255,255,0.8)';
     const flap = Math.sin(G.time * 24 + i * 2) * 2;
     ctx.beginPath(); ctx.ellipse(fx - 4.6, fy - 4 - flap * 0.3, 4.4, 2, -0.7, 0, Math.PI * 2); ctx.fill();
@@ -1619,7 +1629,13 @@ function drawBrazier(ctx, G, brazier) {
   const x = cellToWorldX(brazier.x), y = cellToWorldY(brazier.y);
   ctx.save();
   ctx.translate(x, y);
-  ctx.scale(1.25, 1.25);
+  ctx.scale(1.55, 1.55);
+  // flame glow halo so braziers read as warm beacons across the maze
+  const halo = ctx.createRadialGradient(0, -10, 2, 0, -10, 44);
+  halo.addColorStop(0, 'rgba(255,176,86,0.55)');
+  halo.addColorStop(1, 'rgba(255,170,80,0)');
+  ctx.fillStyle = halo;
+  ctx.beginPath(); ctx.arc(0, -10, 44, 0, Math.PI * 2); ctx.fill();
   shadow(ctx, 0, 15, 15);
   ctx.fillStyle = '#4a4258';
   ctx.beginPath();
@@ -1631,6 +1647,158 @@ function drawBrazier(ctx, G, brazier) {
   ctx.fillRect(-3, 9, 6, 8);
   drawFlame(ctx, 0, -8, 10.5, G.time + brazier.x * 3.1);
   ctx.restore();
+}
+
+// A shifting gate: iron portcullis bars across the corridor mouth,
+// floor chevrons pointing through while open, and a countdown ring
+// showing the seconds until the flip (green open, amber closing soon,
+// red shut). Bars slide with gate.anim so the flip is a visible event.
+export function drawGate(ctx, G, gate) {
+  const mx = cellToWorldX((gate.ax + gate.bx) / 2);
+  const my = cellToWorldY((gate.ay + gate.by) / 2);
+  const vertical = gate.ax !== gate.bx; // gate across an east-west corridor
+  const span = CELL * 0.96;
+  const closed = 1 - gate.anim;
+  const countdown = gateCountdown(G);
+  const closingSoon = gate.open && countdown <= 2;
+  const barColor = gate.open ? (closingSoon ? '#ffb347' : '#8fe388') : '#ff8a8a';
+  ctx.save();
+  ctx.translate(mx, my);
+  if (!vertical) ctx.rotate(Math.PI / 2);
+  // floor chevrons: the way through, lit while the gate stands open
+  ctx.save();
+  ctx.globalAlpha = gate.open ? 0.9 : 0.25;
+  ctx.strokeStyle = closingSoon ? '#ffb347' : '#8fe388';
+  ctx.lineWidth = 5;
+  ctx.lineCap = 'round';
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 2; i++) {
+      const cxp = side * (CELL * 0.34 + i * 17);
+      ctx.beginPath();
+      ctx.moveTo(cxp - side * 8, -13);
+      ctx.lineTo(cxp + side * 6, 0);
+      ctx.lineTo(cxp - side * 8, 13);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+  // stone posts with gold caps
+  for (const side of [-1, 1]) {
+    ctx.fillStyle = '#4a4258';
+    ctx.fillRect(-8, side * span / 2 - 9, 16, 18);
+    ctx.fillStyle = '#655a7a';
+    ctx.fillRect(-8, side * span / 2 - 9, 16, 5);
+    ctx.fillStyle = '#e8c87a';
+    ctx.fillRect(-9.5, side * span / 2 - 11, 19, 4);
+  }
+  // iron bars sliding in from both posts as the gate closes
+  if (closed > 0.02) {
+    const reach = (span / 2) * closed;
+    ctx.strokeStyle = '#2c3142';
+    ctx.lineWidth = 7;
+    ctx.lineCap = 'round';
+    for (const bx of [-13, 0, 13]) {
+      ctx.beginPath(); ctx.moveTo(bx, -span / 2); ctx.lineTo(bx, -span / 2 + reach); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(bx, span / 2); ctx.lineTo(bx, span / 2 - reach); ctx.stroke();
+    }
+    ctx.strokeStyle = barColor;
+    ctx.lineWidth = 3;
+    for (const bx of [-13, 0, 13]) {
+      ctx.beginPath(); ctx.moveTo(bx, -span / 2); ctx.lineTo(bx, -span / 2 + reach); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(bx, span / 2); ctx.lineTo(bx, span / 2 - reach); ctx.stroke();
+    }
+    // cross rail joining the bar tips
+    ctx.fillStyle = '#3d4457';
+    ctx.fillRect(-19, -span / 2 + reach - 4, 38, 8);
+    ctx.fillRect(-19, span / 2 - reach - 4, 38, 8);
+    ctx.fillStyle = barColor;
+    ctx.fillRect(-19, -span / 2 + reach - 4, 38, 2.6);
+    ctx.fillRect(-19, span / 2 - reach - 4, 38, 2.6);
+  }
+  ctx.restore();
+  // countdown ring + seconds, always upright above the gate
+  const ringY = my - CELL * 0.72;
+  ctx.save();
+  ctx.fillStyle = 'rgba(10,12,24,0.88)';
+  ctx.beginPath(); ctx.arc(mx, ringY, 17, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+  ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.arc(mx, ringY, 14.5, 0, Math.PI * 2); ctx.stroke();
+  ctx.strokeStyle = barColor;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.arc(mx, ringY, 14.5, -Math.PI / 2,
+    -Math.PI / 2 + (countdown / TUNING.gatePeriod) * Math.PI * 2);
+  ctx.stroke();
+  ctx.fillStyle = '#f2e7c9';
+  ctx.font = '700 15px "Segoe UI", system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(String(Math.ceil(countdown)), mx, ringY + 0.5);
+  ctx.restore();
+}
+
+// A portal fold: swirling cyan or magenta ellipse in a stone ring,
+// sparkles rising, dimmed while the pair recharges.
+export function drawPortal(ctx, G, portal) {
+  const x = cellToWorldX(portal.x), y = cellToWorldY(portal.y);
+  const cyan = portal.color === 'cyan';
+  const main = cyan ? '#35e0ff' : '#ff5fd2';
+  const deep = cyan ? '#0e6e8e' : '#8e1e6e';
+  const ready = (G.portalCd || 0) <= 0;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.globalAlpha = ready ? 1 : 0.45;
+  const glow = ctx.createRadialGradient(0, -8, 2, 0, -8, 84);
+  glow.addColorStop(0, cyan ? 'rgba(53,224,255,0.5)' : 'rgba(255,95,210,0.5)');
+  glow.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath(); ctx.arc(0, -8, 84, 0, Math.PI * 2); ctx.fill();
+  shadow(ctx, 0, 26, 24);
+  // stone ring
+  ctx.strokeStyle = '#4a4258';
+  ctx.lineWidth = 9;
+  ctx.beginPath(); ctx.ellipse(0, -8, 25, 36, 0, 0, Math.PI * 2); ctx.stroke();
+  ctx.strokeStyle = main;
+  ctx.lineWidth = 3.4;
+  ctx.setLineDash([10, 7]);
+  ctx.lineDashOffset = -G.time * (cyan ? 34 : -34);
+  ctx.beginPath(); ctx.ellipse(0, -8, 25, 36, 0, 0, Math.PI * 2); ctx.stroke();
+  ctx.setLineDash([]);
+  // swirling disc
+  const disc = ctx.createRadialGradient(0, -8, 1, 0, -8, 34);
+  disc.addColorStop(0, '#ffffff');
+  disc.addColorStop(0.4, main);
+  disc.addColorStop(1, deep);
+  ctx.fillStyle = disc;
+  ctx.beginPath(); ctx.ellipse(0, -8, 19, 30, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.save();
+  ctx.beginPath(); ctx.ellipse(0, -8, 19, 30, 0, 0, Math.PI * 2); ctx.clip();
+  ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+  ctx.lineWidth = 2.6;
+  for (let i = 0; i < 3; i++) {
+    const a0 = G.time * (cyan ? 2.8 : -2.8) + (i * Math.PI * 2) / 3;
+    ctx.beginPath();
+    ctx.ellipse(0, -8, 13, 22, 0, a0, a0 + 2);
+    ctx.stroke();
+  }
+  ctx.restore();
+  // rising sparkles
+  ctx.fillStyle = main;
+  for (let i = 0; i < 5; i++) {
+    const rise = ((G.time * 38 + i * 29) % 64);
+    ctx.globalAlpha = (ready ? 0.9 : 0.4) * (1 - rise / 72);
+    ctx.beginPath();
+    ctx.arc(Math.sin(i * 2.7 + G.time * 2.4) * 15, 16 - rise, 2.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+  const view = LAYOUT.maze;
+  const pillX = Math.max(G.cam.x + 52, Math.min(G.cam.x + view.w - 52, x));
+  drawPill(ctx, pillX, y - 62, ready ? 'PORTAL ⇄' : 'PORTAL …', {
+    bg: cyan ? 'rgba(6,52,74,0.92)' : 'rgba(74,10,58,0.92)',
+    fg: cyan ? '#aef4ff' : '#ffd2f2', font: FONTS.hudSmall,
+  });
 }
 
 // ---------- fog / lighting ----------
@@ -1682,10 +1850,16 @@ function drawFog(ctx, G, zone) {
   for (const t of G.torchSpots) {
     if (t.x < G.cam.x - 110 || t.x > G.cam.x + view.w + 110
       || t.y < G.cam.y - 110 || t.y > G.cam.y + view.h + 110) continue;
-    punch(t.x, t.y, 102, 0.66);
+    punch(t.x, t.y, 128, 0.66);
   }
-  for (const b of G.maze.braziers) punch(cellToWorldX(b.x), cellToWorldY(b.y), 154, 0.82);
-  for (const k of G.maze.keys) if (!k.taken) punch(cellToWorldX(k.x), cellToWorldY(k.y), 72, 0.6);
+  for (const b of G.maze.braziers) punch(cellToWorldX(b.x), cellToWorldY(b.y), 192, 0.82);
+  for (const gate of G.maze.gates || []) {
+    punch(cellToWorldX((gate.ax + gate.bx) / 2), cellToWorldY((gate.ay + gate.by) / 2), 104, 0.62);
+  }
+  for (const portal of G.maze.portals || []) {
+    punch(cellToWorldX(portal.x), cellToWorldY(portal.y), 132, 0.78);
+  }
+  for (const k of G.maze.keys) if (!k.taken) punch(cellToWorldX(k.x), cellToWorldY(k.y), 88, 0.6);
   for (const sh of G.maze.shrines || []) {
     if (!sh.used) punch(cellToWorldX(sh.x), cellToWorldY(sh.y), 94, 0.64);
   }
@@ -1698,7 +1872,7 @@ function drawFog(ctx, G, zone) {
   if (G.rival && !G.rival.done) {
     punch(cellToWorldX(G.rival.px), cellToWorldY(G.rival.py), 86, 0.55);
   }
-  punch(cellToWorldX(G.maze.exit.x), cellToWorldY(G.maze.exit.y), G.exitOpen ? 215 : 94, G.exitOpen ? 0.92 : 0.5);
+  punch(cellToWorldX(G.maze.exit.x), cellToWorldY(G.maze.exit.y), G.exitOpen ? 268 : 116, G.exitOpen ? 0.92 : 0.5);
 
   // The lantern itself: radius follows the oil, charms and curses.
   const oilFrac = Math.max(0, Math.min(1, G.oil / 100));
@@ -1776,7 +1950,7 @@ export function drawWorld(ctx, G) {
     view.x + view.w / 2, view.y + view.h / 2, 80,
     view.x + view.w / 2, view.y + view.h / 2, 620,
   );
-  bg.addColorStop(0, '#171b31');
+  bg.addColorStop(0, `rgba(${zone.fog},0.55)`);
   bg.addColorStop(1, '#0a0c1a');
   ctx.fillStyle = bg;
   ctx.fillRect(view.x, view.y, view.w, view.h);
@@ -1788,11 +1962,23 @@ export function drawWorld(ctx, G) {
   if (!G._mazeLayer || G._layerMaze !== G.maze || G._layerDirty) buildMazeLayer(G, zone);
   ctx.drawImage(G._mazeLayer, 0, 0);
 
-  for (const slick of G.slicks || []) drawSlick(ctx, G, slick);
-  for (const trap of maze.traps) drawTrap(ctx, G, trap);
-  for (const shrine of maze.shrines || []) drawShrine(ctx, G, shrine, zone);
-  for (const spot of maze.charms || []) if (!spot.taken) drawCharmPickup(ctx, G, spot);
-  for (const fly of maze.fireflies || []) if (!fly.taken) drawFireflyCage(ctx, G, fly);
+  // Cull everything outside the zoomed viewport (plus a margin for
+  // glows and the exit pillar) so big mazes stay cheap to draw.
+  const inView = (cx, cy, margin = 2) => {
+    const wx = cellToWorldX(cx), wy = cellToWorldY(cy);
+    return wx > G.cam.x - margin * CELL && wx < G.cam.x + view.w + margin * CELL
+      && wy > G.cam.y - margin * CELL && wy < G.cam.y + view.h + margin * CELL;
+  };
+
+  for (const slick of G.slicks || []) if (inView(slick.x, slick.y)) drawSlick(ctx, G, slick);
+  for (const portal of maze.portals || []) if (inView(portal.x, portal.y, 3)) drawPortal(ctx, G, portal);
+  for (const gate of maze.gates || []) {
+    if (inView((gate.ax + gate.bx) / 2, (gate.ay + gate.by) / 2, 3)) drawGate(ctx, G, gate);
+  }
+  for (const trap of maze.traps) if (inView(trap.x, trap.y)) drawTrap(ctx, G, trap);
+  for (const shrine of maze.shrines || []) if (inView(shrine.x, shrine.y, 3)) drawShrine(ctx, G, shrine, zone);
+  for (const spot of maze.charms || []) if (!spot.taken && inView(spot.x, spot.y)) drawCharmPickup(ctx, G, spot);
+  for (const fly of maze.fireflies || []) if (!fly.taken && inView(fly.x, fly.y)) drawFireflyCage(ctx, G, fly);
   for (const crumb of G.breadcrumbs) {
     const x = cellToWorldX(crumb.x), y = cellToWorldY(crumb.y);
     ctx.fillStyle = 'rgba(127,232,255,0.85)';
@@ -1800,29 +1986,30 @@ export function drawWorld(ctx, G) {
     ctx.beginPath(); ctx.arc(x + 3, y + 9, 2.4, 0, Math.PI * 2); ctx.fill();
     ctx.beginPath(); ctx.arc(x + 7, y + 3, 2, 0, Math.PI * 2); ctx.fill();
   }
-  for (const gem of maze.gems) if (!gem.taken) drawPickup(ctx, G, { ...gem, kind: 'gem' });
-  for (const item of maze.pickups) if (!item.taken) drawPickup(ctx, G, item);
+  for (const gem of maze.gems) if (!gem.taken && inView(gem.x, gem.y)) drawPickup(ctx, G, { ...gem, kind: 'gem' });
+  for (const item of maze.pickups) if (!item.taken && inView(item.x, item.y)) drawPickup(ctx, G, item);
   for (const brazier of maze.braziers) {
+    if (!inView(brazier.x, brazier.y, 3)) continue;
     // warm light pool spilling from every brazier
     const bx = cellToWorldX(brazier.x), by = cellToWorldY(brazier.y);
-    const pool = ctx.createRadialGradient(bx, by + 6, 2, bx, by + 6, 86);
-    pool.addColorStop(0, 'rgba(255,176,86,0.40)');
+    const pool = ctx.createRadialGradient(bx, by + 6, 2, bx, by + 6, 110);
+    pool.addColorStop(0, 'rgba(255,176,86,0.42)');
     pool.addColorStop(1, 'rgba(255,170,80,0)');
     ctx.fillStyle = pool;
-    ctx.beginPath(); ctx.arc(bx, by + 6, 86, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(bx, by + 6, 110, 0, Math.PI * 2); ctx.fill();
     drawBrazier(ctx, G, brazier);
   }
-  drawExitPortal(ctx, G, zone);
+  if (inView(maze.exit.x, maze.exit.y, 5)) drawExitPortal(ctx, G, zone);
 
   // torch flames flicker over the baked sconces
   for (const t of G.torchSpots) {
     if (t.x < G.cam.x - 40 || t.x > G.cam.x + view.w + 40
       || t.y < G.cam.y - 40 || t.y > G.cam.y + view.h + 40) continue;
-    drawFlame(ctx, t.x, t.y - TILE * 0.06, 8.5, G.time + t.x * 0.37 + t.y * 0.11);
+    drawFlame(ctx, t.x, t.y - TILE * 0.06, 11, G.time + t.x * 0.37 + t.y * 0.11);
   }
   // keys float above the walls' front faces so they always read
   maze.keys.forEach((key, i) => {
-    if (!key.taken) drawKeyPickup(ctx, G, key, G.keyColors[i], G.keyNames[i]);
+    if (!key.taken && inView(key.x, key.y, 3)) drawKeyPickup(ctx, G, key, G.keyColors[i], G.keyNames[i]);
   });
 
   // the ghost rival, racing its own translucent route to the exit
@@ -1833,55 +2020,55 @@ export function drawWorld(ctx, G) {
     pool.addColorStop(1, 'rgba(127,232,255,0)');
     ctx.fillStyle = pool;
     ctx.beginPath(); ctx.arc(rx, ry + 8, 66, 0, Math.PI * 2); ctx.fill();
-    drawKeeper(ctx, rx, ry, 1.95, {
+    drawKeeper(ctx, rx, ry, 2.45, {
       facing: G.rival.dir || 'E', ghost: true, time: G.time + 3,
       bob: Math.abs(Math.sin(G.time * 7)) * -3,
       lanternSwing: G.time * 5,
     });
     const pillX = Math.max(G.cam.x + 52, Math.min(G.cam.x + view.w - 52, rx));
-    drawPill(ctx, pillX, ry - 74, `RIVAL ${Math.round(G.rival.progress * 100)}%`, {
+    drawPill(ctx, pillX, ry - 92, `RIVAL ${Math.round(G.rival.progress * 100)}%`, {
       bg: 'rgba(10,44,64,0.92)', fg: '#aee6ff', font: FONTS.hudSmall,
     });
   }
 
   // hunters, then the keeper — big silhouettes that read at a glance
   for (const s of G.sentries) {
-    if (s.banished) continue;
+    if (s.banished || !inView(s.px, s.py, 3)) continue;
     const x = cellToWorldX(s.px), y = cellToWorldY(s.py);
     const opts = { facing: s.dir, time: G.time + s.phase, chasing: s.state === 'chase', stunned: s.stunT > 0 };
     if (s.kind === 'boss' && G.bossDef) {
-      drawBoss(ctx, x, y, 2.35, G.bossDef, { ...opts, phase: s.bossPhase });
+      drawBoss(ctx, x, y, 2.95, G.bossDef, { ...opts, phase: s.bossPhase });
       // Only the boss keeps a name plate (clamped so it can never clip).
       const plate = s.stunT > 0 ? `${G.bossDef.name} — STUNNED` : G.bossDef.name;
       const halfW = plate.length * 3.6 + 14;
       const pillX = Math.max(G.cam.x + halfW, Math.min(G.cam.x + view.w - halfW, x));
-      drawPill(ctx, pillX, y - 118, plate, {
+      drawPill(ctx, pillX, y - 146, plate, {
         bg: 'rgba(74,16,24,0.94)', fg: '#ffd7d7', font: FONTS.hudSmall,
       });
       if (s.stunT > 0) drawAlertBadge(ctx, x + 44, y - 84, 'stunned', G.time);
       continue;
     }
-    if (s.kind === 'warden') drawWarden(ctx, x, y, 1.95, opts);
-    else if (s.kind === 'stalker') drawStalker(ctx, x, y, 1.95, opts);
-    else drawWraith(ctx, x, y, 1.95, opts);
+    if (s.kind === 'warden') drawWarden(ctx, x, y, 2.45, opts);
+    else if (s.kind === 'stalker') drawStalker(ctx, x, y, 2.45, opts);
+    else drawWraith(ctx, x, y, 2.45, opts);
     // Icon pip, not a name label: "!" when hunting you, eye when prowling.
     const dist = Math.hypot(s.px - G.player.px, s.py - G.player.py);
     const hunting = s.state === 'chase' || (s.kind !== 'warden' && dist < 6.5 && G.smokeT <= 0);
     const badge = s.stunT > 0 ? 'stunned' : hunting ? 'alert' : 'eye';
     const badgeX = Math.max(G.cam.x + 18, Math.min(G.cam.x + view.w - 18, x + 30));
-    drawAlertBadge(ctx, badgeX, y - 66, badge, G.time + s.phase);
+    drawAlertBadge(ctx, badgeX, y - 84, badge, G.time + s.phase);
   }
 
   const p = G.player;
   const bob = p.moving ? Math.abs(Math.sin(p.stepPhase * Math.PI)) * -3.4 : Math.sin(G.time * 2.4) * 1;
   // warm pool of lantern light under the keeper so he always reads first
   const keeperX = cellToWorldX(p.px), keeperY = cellToWorldY(p.py);
-  const pool = ctx.createRadialGradient(keeperX, keeperY + 10, 2, keeperX, keeperY + 10, 78);
+  const pool = ctx.createRadialGradient(keeperX, keeperY + 10, 2, keeperX, keeperY + 10, 98);
   pool.addColorStop(0, 'rgba(255,212,120,0.48)');
   pool.addColorStop(1, 'rgba(255,205,110,0)');
   ctx.fillStyle = pool;
-  ctx.beginPath(); ctx.arc(keeperX, keeperY + 10, 78, 0, Math.PI * 2); ctx.fill();
-  drawKeeper(ctx, keeperX, keeperY, 2.05, {
+  ctx.beginPath(); ctx.arc(keeperX, keeperY + 10, 98, 0, Math.PI * 2); ctx.fill();
+  drawKeeper(ctx, keeperX, keeperY, 2.55, {
     facing: p.facing, bob, time: G.time,
     blink: p.invulnT > 0 && Math.floor(G.time * 14) % 2 === 0,
     lanternSwing: p.moving ? p.stepPhase * Math.PI : G.time * 1.8,
@@ -1900,12 +2087,12 @@ export function drawWorld(ctx, G) {
       ctx.beginPath(); ctx.arc(sx, sy, 20 + Math.sin(G.time * 3 + i) * 4, 0, Math.PI * 2); ctx.fill();
     }
     ctx.restore();
-    drawPill(ctx, keeperX, keeperY - 82, `SMOKE VEIL ${G.smokeT.toFixed(1)}s`, {
+    drawPill(ctx, keeperX, keeperY - 104, `SMOKE VEIL ${G.smokeT.toFixed(1)}s`, {
       bg: 'rgba(28,36,64,0.92)', fg: '#c9d6ea', font: FONTS.hudSmall,
     });
   }
   if (G.echoT > 0) {
-    drawPill(ctx, keeperX, keeperY - (G.smokeT > 0 ? 108 : 82), `ECHO BELL ${G.echoT.toFixed(1)}s`, {
+    drawPill(ctx, keeperX, keeperY - (G.smokeT > 0 ? 132 : 104), `ECHO BELL ${G.echoT.toFixed(1)}s`, {
       bg: 'rgba(10,44,64,0.92)', fg: '#aee6ff', font: FONTS.hudSmall,
     });
   }
@@ -1915,7 +2102,7 @@ export function drawWorld(ctx, G) {
     const px = cellToWorldX(p.px), py = cellToWorldY(p.py);
     const txp = cellToWorldX(G.compassTarget.x), typ = cellToWorldY(G.compassTarget.y);
     const ang = Math.atan2(typ - py, txp - px);
-    const orbit = 62 + Math.sin(G.time * 6) * 4;
+    const orbit = 78 + Math.sin(G.time * 6) * 5;
     const ax = px + Math.cos(ang) * orbit;
     const ay = py + Math.sin(ang) * orbit;
     ctx.save();
@@ -1960,7 +2147,16 @@ export function drawWorld(ctx, G) {
     const pxp = cellToWorldX(pt.x), pyp = cellToWorldY(pt.y);
     ctx.save();
     ctx.globalAlpha = pt.ambient ? a * (0.45 + 0.55 * Math.abs(Math.sin(G.time * 2.4 + (pt.twinkle || 0)))) : a;
-    if (pt.kind === 'ripple') {
+    if (pt.kind === 'rain') {
+      // slanted rain streak over the flooded crypt
+      ctx.strokeStyle = pt.color;
+      ctx.lineWidth = 2;
+      ctx.globalAlpha = a * 0.55;
+      ctx.beginPath();
+      ctx.moveTo(pxp, pyp);
+      ctx.lineTo(pxp + 5, pyp - 17);
+      ctx.stroke();
+    } else if (pt.kind === 'ripple') {
       // expanding floodwater ripple ring
       const k = 1 - pt.life / 1.8;
       ctx.strokeStyle = pt.color;

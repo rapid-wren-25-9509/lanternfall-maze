@@ -14,10 +14,10 @@ export const LAYOUT = {
 };
 
 // Maze geometry: one cell is two tiles; walls live on the tile between cells.
-// R3 zoom: TILE 30 puts ~13x9 cells in the viewport (was ~17x12), so the
-// keeper, hunters and boss read as big characters, not grid noise.
-export const TILE = 30;          // pixels per tile
-export const CELL = TILE * 2;    // pixels per maze cell (60)
+// R4 zoom: TILE 38 (R3 was 30, +27%) puts ~10.5x7 cells in the viewport, so
+// the keeper, hunters and boss read as big characters at thumbnail size.
+export const TILE = 38;          // pixels per tile
+export const CELL = TILE * 2;    // pixels per maze cell (76)
 
 // ---- tuning ----
 export const TUNING = {
@@ -64,16 +64,23 @@ export const TUNING = {
   bossBanishScore: 1000,
   rivalBeatScore: 400,
   medalScore: 150,
+  gatePeriod: 8,            // seconds between shifting-gate flips
+  gateSlipScore: 150,       // slipping through a gate just before it closes
+  gateSlipWindow: 1.3,      // seconds before close that counts as a slip
+  portalCooldown: 2,        // seconds before a portal can fire again
+  portalScore: 100,         // folding through a portal pair
 };
 
 // ---- zones: palette changes per descent band; the exit is always gold ----
 export const ZONES = [
   {
+    // R4 cover zone: warm copper and gold with ember rain — a deliberate
+    // warm pop against the teal lantern-clone field.
     id: 'ember', name: 'Ember Halls', particle: 'ember',
-    floorA: '#4a3220', floorB: '#38261a', grout: '#1c120a',
-    wallTop: '#a06a42', wallFront: '#6e452a', wallEdge: '#e8aa62',
-    wallSpeck: '#a06a42', accent: '#ffb347', prop: '#ff9a3c',
-    fog: '10,6,4', panelAccent: '#e08a3c',
+    floorA: '#633d22', floorB: '#4c2e1a', grout: '#241207',
+    wallTop: '#c47c3e', wallFront: '#7d4a26', wallEdge: '#ffc46a',
+    wallSpeck: '#c47c3e', accent: '#ffc46a', prop: '#ff9a3c',
+    fog: '14,7,3', panelAccent: '#e08a3c',
   },
   {
     id: 'verdant', name: 'Verdant Hollow', particle: 'petal',

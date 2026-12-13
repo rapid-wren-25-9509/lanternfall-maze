@@ -1,4 +1,4 @@
-// The twelve collectible charms: passive relics hidden in dead ends and
+// The eighteen collectible charms: passive relics hidden in dead ends and
 // granted by shrines. Each one has a real, always-on effect while carried;
 // the HUD lists the equipped row and the results screen shows the haul.
 
@@ -27,6 +27,18 @@ export const CHARMS = [
     desc: 'Wardens see less far, stalkers hunt slower' },
   { id: 'lucky-coin',   name: 'Lucky Coin',    glyph: '◎', color: '#ffd76a',
     desc: 'Near misses pay +50% score' },
+  { id: 'portal-pearl', name: 'Portal Pearl',  glyph: '◐', color: '#5ff2ff',
+    desc: 'Portals recharge in 0.8s, pay double' },
+  { id: 'gate-warden',  name: 'Gate Warden',   glyph: '⚿', color: '#ffb3b3',
+    desc: 'Gate slips pay double score' },
+  { id: 'ember-heart',  name: 'Ember Heart',   glyph: '♨', color: '#ff9a3c',
+    desc: 'Oil flasks and braziers give +60%' },
+  { id: 'north-star',   name: 'North Star',    glyph: '✧', color: '#ffe9a8',
+    desc: 'Compass Pulse lasts twice as long' },
+  { id: 'wraith-ward',  name: 'Wraith Ward',   glyph: '☽', color: '#c99aff',
+    desc: 'Wraiths drift 30% slower' },
+  { id: 'gem-magnet',   name: 'Gem Magnet',    glyph: '⌖', color: '#7fe8a8',
+    desc: 'Gems in reach fly to your lantern' },
 ];
 
 export const CHARM_BY_ID = Object.fromEntries(CHARMS.map((c) => [c.id, c]));
@@ -35,8 +47,8 @@ export function hasCharm(G, id) {
   return Array.isArray(G.charms) && G.charms.includes(id);
 }
 
-// Which charm a level hides: the twelve cycle through the twenty-four
-// levels twice, offset so a zone never repeats its own relic.
+// Which charm a level hides: the eighteen cycle through the twenty-four
+// levels, offset so a zone never repeats its own relic.
 export function charmForLevel(levelIndex) {
   return CHARMS[(levelIndex * 5 + 2) % CHARMS.length].id;
 }

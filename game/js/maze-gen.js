@@ -3,7 +3,7 @@
 // (including the zone boss guarding its gate). Also the BFS helpers every
 // hunter and the par-time calculation rely on.
 
-import { mulberry32 } from './config.js';
+import { mulberry32, TUNING } from './config.js';
 import { charmForLevel } from './charms.js';
 
 export const DIRS = [
@@ -218,6 +218,18 @@ export function generateLevel(def, seed, levelIndex = 0) {
     if (spot) charms.push({ x: spot.x, y: spot.y, id: charmForLevel(levelIndex), taken: false });
   }
 
+  // Caged fireflies: five per level, hidden in dead ends and far corners.
+  // Freeing one adds a glowing follower that orbits the keeper (and score).
+  const fireflies = [];
+  for (let i = 0; i < TUNING.firefliesPerLevel; i++) {
+    const anchors = [start, exit, ...fireflies];
+    const spot = pickFarCell(maze, distFromStart, anchors, used, rng, true);
+    if (spot) {
+      fireflies.push({ x: spot.x, y: spot.y, taken: false });
+      used.add(cellIndex(maze, spot.x, spot.y));
+    }
+  }
+
   // Shrine altars: dilemma stones placed away from the start so the
   // choice arrives once the keeper has something to bargain with.
   const shrines = [];
@@ -293,7 +305,7 @@ export function generateLevel(def, seed, levelIndex = 0) {
 
   return {
     ...maze, start, exit, keys, gems, pickups, traps, braziers,
-    shrines, charms, sentrySpawns,
+    shrines, charms, fireflies, sentrySpawns,
     parMoves: Math.round(parMoves * 1.55), parTime,
     seed,
   };

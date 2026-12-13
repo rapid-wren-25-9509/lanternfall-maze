@@ -135,8 +135,8 @@ export function drawTitle(ctx, G) {
     ['Lantern', 'Oil burns as you walk. Braziers and flasks refill it'],
     ['Map', 'The labyrinth map inks in as you explore — trust it'],
     ['Danger', 'Wardens patrol, stalkers hunt by scent, wraiths ignore walls'],
-    ['Shrines', 'Blessing or curse? Charms hide in dead ends. Choose well'],
-    ['Bosses', 'Six boss wardens hold the gates. Flash them. Beat the rival'],
+    ['Fireflies', 'Free 5 caged fireflies per level — they orbit your lantern'],
+    ['Combo', 'Chain gems, keys and near misses for x2 / x3 / x5 score'],
   ];
   ctx.save();
   ctx.textAlign = 'left';
@@ -216,7 +216,7 @@ export function drawTitle(ctx, G) {
   ctx.fillText('24 levels · 6 zones · 6 bosses · 8 tools · 12 charms · 18 medals', 356, 638);
   ctx.font = FONTS.hudSmall;
   ctx.fillStyle = 'rgba(200,190,160,0.8)';
-  ctx.fillText('Shrine dilemmas · ghost rival · a map that fills as you go · every run timed', 356, 664);
+  ctx.fillText('Firefly rescue · combo chains · shrine dilemmas · ghost rival · timed runs', 356, 664);
   ctx.restore();
 }
 
@@ -255,7 +255,7 @@ export function drawLevelCard(ctx, G) {
     ['MAZE', `${G.maze.w} × ${G.maze.h}`],
     ['KEYS', String(G.maze.keys.length)],
     ['HUNTERS', String(G.sentries.length)],
-    ['SHRINES', String((G.maze.shrines || []).length)],
+    ['FIREFLIES', String((G.maze.fireflies || []).length)],
     ['PAR TIME', formatTime(G.maze.parTime)],
   ];
   stats.forEach(([label, value], i) => {
@@ -447,7 +447,7 @@ export function drawResults(ctx, G) {
   ctx.fillText(R.escaped ? 'All 24 levels escaped' : `${R.levelsCleared} of 24 levels escaped`, 218, 258);
   ctx.font = FONTS.hudSmall;
   ctx.fillStyle = 'rgba(200,190,160,0.9)';
-  ctx.fillText(`${R.medals.length}/18 medals · ${R.charms.length}/12 charms`, 218, 278);
+  ctx.fillText(`${R.medals.length}/18 medals · ${R.charms.length}/12 charms · ${R.fireflies || 0} fireflies`, 218, 278);
   ctx.restore();
 
   const statCells = [
@@ -461,8 +461,8 @@ export function drawResults(ctx, G) {
     ['NEAR MISSES', String(R.nearMisses)],
     ['SHRINE CHOICES', String(R.shrineChoices)],
     ['BEST STREAK', `x${R.bestStreak}`],
-    ['HUNTERS STUNNED', String(R.stunned)],
-    ['WALLS BROKEN', String(R.wallsBroken)],
+    ['FIREFLIES FREED', String(R.fireflies || 0)],
+    ['BEST COMBO', `×${R.bestCombo || 1}`],
   ];
   statCells.forEach(([label, value], i) => {
     const sx = 54 + (i % 4) * 90;

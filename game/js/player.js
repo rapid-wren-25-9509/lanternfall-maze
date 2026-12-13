@@ -108,6 +108,11 @@ export function updatePlayer(G, dt, heldDir) {
   if (p.moving) {
     p.t += dt * speed;
     p.stepPhase += dt * speed * 2.1;
+    // Footstep dust (or floodwater ripples) so the chase reads alive.
+    if (Math.random() < dt * 16) {
+      const wet = G.def && G.def.zone === 2;
+      burst(G, p.px, p.py + 0.32, 1, wet ? '#5ff2d8' : '#c9b896', 0.45, 0.45, 2.6);
+    }
     if (p.t >= 1) {
       p.cx = p.tx; p.cy = p.ty; p.t = 0;
       G.moves += 1;
@@ -223,17 +228,23 @@ export function useLanternFlash(G) {
   G.emit('flash', { stunned });
 }
 
-// Leap Boots: jump two cells in the facing direction, over a trap, a
-// hunter, or even a wall — the landing cell must be inside the maze.
+// Leap Boots: jump two cells in the facing direction, over a trap or a
+// hunter. Both steps of the arc must be open floor — the boots clear
+// hazards, never walls (R3 fix: no more leaping through stone).
 export function useLeapBoots(G) {
   const p = G.player;
   if (p.leap) return;
   if (G.toolCd.leap > 0) { G.emit('denied', { text: 'BOOTS RECHARGING' }); return; }
   if (G.toolCharges.leap <= 0) { G.emit('denied', { text: 'NO LEAP CHARGES' }); return; }
   const d = DIR_BY_NAME[p.facing];
+  const mx = p.cx + d.dx, my = p.cy + d.dy;
   const lx = p.cx + d.dx * 2, ly = p.cy + d.dy * 2;
   if (lx < 0 || ly < 0 || lx >= G.maze.w || ly >= G.maze.h) {
     G.emit('denied', { text: 'NO ROOM TO LEAP' });
+    return;
+  }
+  if (!isOpen(G.maze, p.cx, p.cy, p.facing) || !isOpen(G.maze, mx, my, p.facing)) {
+    G.emit('denied', { text: 'A WALL BLOCKS THE LEAP' });
     return;
   }
   G.toolCharges.leap -= 1;

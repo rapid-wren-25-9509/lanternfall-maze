@@ -40,6 +40,8 @@ const G = {
   charms: [], medals: [], toasts: [], toolsUsed: new Set(),
   bossDef: null, shrineModal: null, rival: null, playerProgress: 0,
   streakT: 0, streakCount: 0, bestStreak: 0, nearMissTotal: 0,
+  firefliesGot: 0, firefliesTotal: 0,
+  comboCount: 0, comboMult: 1, comboT: 0, bestComboMult: 1,
   bossStuns: 0, shrineChoices: 0, crumbsDroppedTotal: 0,
   secondWindUsed: false,
   sentrySpeedMul: 1, wardenSpeedMul: 1, oilDrainMul: 1, speedMul: 1, lightMul: 1,
@@ -73,6 +75,29 @@ function showCallout(text, sub, color = '#ffe9a8', dur = 2.3) {
 function pushToast(toast) {
   G.toasts.push({ t: 0, dur: 3.6, ...toast });
   if (G.toasts.length > 3) G.toasts.shift();
+}
+
+// Combo multiplier: gems, keys, near misses and freed fireflies chain
+// inside a 4-second window — x2 at 3 chain, x3 at 6, x5 at 10. The
+// floater shows the real multiplied score ("+250 x5").
+function comboScore(base, x, y, color = '#ffe9a8') {
+  G.comboCount = G.comboT > 0 ? G.comboCount + 1 : 1;
+  G.comboT = TUNING.comboWindow;
+  G.comboMult = G.comboCount >= 10 ? 5
+    : G.comboCount >= 6 ? 3
+    : G.comboCount >= 3 ? 2 : 1;
+  G.bestComboMult = Math.max(G.bestComboMult, G.comboMult);
+  const added = Math.round(base * G.comboMult);
+  G.score += added;
+  floater(G, x, y, G.comboMult > 1 ? `+${added} ×${G.comboMult}` : `+${added}`,
+    G.comboMult >= 5 ? '#ffd76a' : color);
+  return added;
+}
+
+function breakCombo() {
+  G.comboCount = 0;
+  G.comboMult = 1;
+  G.comboT = 0;
 }
 
 // Medals land live: score, toast, log, jingle — once each per run.
@@ -263,6 +288,7 @@ G.emit = (type, data = {}) => {
       sfx.hurt();
       G.streakCount = 0;
       G.streakT = 0;
+      breakCombo();
       logEvent(`${data.source || 'Something'} hit you — ${G.lives} ${G.lives === 1 ? 'life' : 'lives'} left`);
       if (G.lives > 0) showCallout('CAUGHT!', `${data.source || 'A hunter'} got you — ${G.lives} ${G.lives === 1 ? 'life' : 'lives'} left`, '#ff8a8a', 1.6);
       break;
@@ -290,8 +316,7 @@ G.onEnterCell = (x, y) => {
       gem.taken = true;
       G.gemsGot += 1;
       const value = Math.round(TUNING.gemScore * (hasCharm(G, 'greedy-eye') ? 1.5 : 1));
-      G.score += value;
-      floater(G, x, y - 0.55, `+${value}`, '#6ee7ff');
+      comboScore(value, x, y - 0.55, '#6ee7ff');
       burst(G, x, y, 10, '#6ee7ff', 1.7, 0.55);
       sfx.gem();
       if (G.totalGems + G.gemsGot >= 40) awardMedal('gem-hoarder');
@@ -302,7 +327,7 @@ G.onEnterCell = (x, y) => {
     if (!key.taken && key.x === x && key.y === y) {
       key.taken = true;
       G.keysGot += 1;
-      G.score += TUNING.keyScore + (hasCharm(G, 'golden-touch') ? 150 : 0);
+      comboScore(TUNING.keyScore + (hasCharm(G, 'golden-touch') ? 150 : 0), x, y - 0.8, '#ffd76a');
       burst(G, x, y, 30, '#ffd76a', 2.8, 0.9);
       ringFx(G, x, y, 1.7, '#ffd76a');
       awardMedal('first-light');
@@ -368,6 +393,24 @@ G.onEnterCell = (x, y) => {
       spot.taken = true;
       grantCharm(spot.id, 'found');
       showCallout('CHARM FOUND!', `${CHARM_BY_ID[spot.id].name} — ${CHARM_BY_ID[spot.id].desc}`, '#ffe9a8', 2.2);
+    }
+  }
+
+  // Caged firefly: freeing it adds a glowing follower orbiting the
+  // keeper for the rest of the level, plus combo-multiplied score.
+  for (const fly of maze.fireflies || []) {
+    if (!fly.taken && fly.x === x && fly.y === y) {
+      fly.taken = true;
+      G.firefliesGot += 1;
+      G.firefliesTotal += 1;
+      comboScore(TUNING.fireflyScore, x, y - 0.85, '#d8ff8a');
+      burst(G, x, y - 0.2, 26, '#d8ff8a', 2.4, 0.9);
+      ringFx(G, x, y, 1.6, '#d8ff8a');
+      sfx.charm();
+      logEvent(`Firefly freed (${G.firefliesGot}/${maze.fireflies.length})`);
+      if (G.firefliesGot >= maze.fireflies.length) {
+        showCallout('ALL FIREFLIES FREE!', 'The whole swarm lights your way', '#d8ff8a', 2.2);
+      }
     }
   }
 
@@ -582,8 +625,8 @@ function updateStreak(dt) {
       s.nearMissArmed = false;
       s.nearMissCd = 6;
       G.nearMissTotal += 1;
-      const value = Math.round(TUNING.nearMissScore * (hasCharm(G, 'lucky-coin') ? 1.5 : 1));
-      G.score += value;
+      const base = Math.round(TUNING.nearMissScore * (hasCharm(G, 'lucky-coin') ? 1.5 : 1));
+      const value = comboScore(base, G.player.px, G.player.py - 1.1, '#ffb3d9');
       sfx.nearMiss();
       awardMedal('close-shave');
       showCallout(`NEAR MISS +${value}`, 'Felt its breath — and kept running', '#ffb3d9', 1.9);
@@ -614,6 +657,8 @@ function loadLevel(index, seedOverride = null) {
   G.shrineModal = null;
   G.streakT = 0;
   G.streakCount = 0;
+  G.firefliesGot = 0;
+  breakCombo();
   G.playerProgress = 0;
   // Shrine curses are level-scoped; the next descent starts clean.
   G.sentrySpeedMul = 1;
@@ -672,6 +717,8 @@ function resetRunSystems() {
   G.smokeT = 0; G.echoT = 0; G.slicks = [];
   G.shrineModal = null;
   G.streakT = 0; G.streakCount = 0; G.bestStreak = 0; G.nearMissTotal = 0;
+  G.firefliesGot = 0; G.firefliesTotal = 0;
+  G.comboCount = 0; G.comboMult = 1; G.comboT = 0; G.bestComboMult = 1;
   G.bossStuns = 0; G.shrineChoices = 0; G.crumbsDroppedTotal = 0;
   G.secondWindUsed = false;
   G.zoneTimes = [0, 0, 0, 0, 0, 0];
@@ -778,6 +825,7 @@ function finishRun(escaped) {
     medals: [...G.medals], charms: [...G.charms],
     bossStuns: G.bossStuns, nearMisses: G.nearMissTotal,
     shrineChoices: G.shrineChoices, bestStreak: G.bestStreak,
+    fireflies: G.firefliesTotal, bestCombo: G.bestComboMult,
     zoneTimes: [...G.zoneTimes],
   };
   G.shrineModal = null;
@@ -795,8 +843,11 @@ function cameraTarget() {
   const view = LAYOUT.maze;
   const mazePxW = (G.maze.w * 2 + 1) * TILE;
   const mazePxH = (G.maze.h * 2 + 1) * TILE;
-  let tx = cellToWorldX(G.player.px) - view.w / 2;
-  let ty = cellToWorldY(G.player.py) - view.h / 2;
+  // Slight lookahead toward the keeper's facing so the corridor ahead
+  // (and the exit pillar) reads before the hunter behind does.
+  const look = { N: [0, -0.9], S: [0, 0.9], W: [-1.1, 0], E: [1.1, 0] }[G.player.facing] || [0, 0];
+  let tx = cellToWorldX(G.player.px + look[0]) - view.w / 2;
+  let ty = cellToWorldY(G.player.py + look[1]) - view.h / 2;
   tx = mazePxW <= view.w ? (mazePxW - view.w) / 2 : Math.max(0, Math.min(mazePxW - view.w, tx));
   ty = mazePxH <= view.h ? (mazePxH - view.h) / 2 : Math.max(0, Math.min(mazePxH - view.h, ty));
   return { x: tx, y: ty };
@@ -948,6 +999,10 @@ function frame(ts) {
     updateParticles(G, dt);
   } else if (G.screen === 'play' && !G.paused) {
     G.levelTime += dt;
+    if (G.comboT > 0) {
+      G.comboT -= dt;
+      if (G.comboT <= 0) breakCombo();
+    }
     if (G.compassT > 0) G.compassT -= dt;
     if (G.compassCd > 0) G.compassCd -= dt;
     if (G.smokeT > 0) {
@@ -1046,6 +1101,48 @@ function revealPath(path, radius = TUNING.revealRadius) {
   for (const c of path) revealAround(c.x, c.y, radius);
 }
 
+// Ink the minimap to a target fraction, nearest-to-the-route cells first,
+// so staged shots show an honestly-explored map at a known coverage.
+function revealToFraction(path, fraction) {
+  const maze = G.maze;
+  const cells = [];
+  for (let y = 0; y < maze.h; y++) {
+    for (let x = 0; x < maze.w; x++) {
+      let best = Infinity;
+      for (const c of path) best = Math.min(best, Math.abs(c.x - x) + Math.abs(c.y - y));
+      cells.push({ x, y, best });
+    }
+  }
+  cells.sort((a, b) => a.best - b.best);
+  const target = Math.floor(maze.w * maze.h * fraction);
+  let count = 0;
+  for (let i = 0; i < G.explored.length; i++) count += G.explored[i];
+  for (const c of cells) {
+    if (count >= target) break;
+    if (!G.explored[c.y * maze.w + c.x]) count += 1;
+    G.explored[c.y * maze.w + c.x] = 1;
+  }
+}
+
+// Stage the R3 systems: some fireflies already freed (orbiting swarm),
+// one cage still waiting near the action, and a live combo chain.
+function stageFirefliesCombo(freed, comboCount, cageCell = null) {
+  const flies = G.maze.fireflies || [];
+  flies.forEach((fly, i) => { fly.taken = i < freed; });
+  G.firefliesGot = Math.min(freed, flies.length);
+  G.firefliesTotal = G.firefliesGot + 14;
+  if (cageCell && flies[freed]) {
+    flies[freed].x = cageCell.x;
+    flies[freed].y = cageCell.y;
+    flies[freed].taken = false;
+    revealAround(cageCell.x, cageCell.y, 2.4);
+  }
+  G.comboCount = comboCount;
+  G.comboMult = comboCount >= 10 ? 5 : comboCount >= 6 ? 3 : comboCount >= 3 ? 2 : 1;
+  G.comboT = 3.4;
+  G.bestComboMult = Math.max(G.bestComboMult, G.comboMult);
+}
+
 function collectSomeGems(fraction) {
   const gems = G.maze.gems;
   const target = Math.floor(gems.length * fraction);
@@ -1067,67 +1164,93 @@ function dirBetween(a, b) {
   return b.x > a.x ? 'E' : b.x < a.x ? 'W' : b.y > a.y ? 'S' : 'N';
 }
 
-function stageCover(seed = 2336118) {
+function stageCover(seed = 26810631) {
   stageBase(11, seed); // Level 12 — Bellkeeper's Deep (Flooded Crypt boss)
   const maze = G.maze;
   const path = findPath(maze, maze.start.x, maze.start.y, maze.exit.x, maze.exit.y);
   const at = (back) => path[Math.max(0, path.length - 1 - back)];
-  const playerCell = at(6);
+  const playerCell = at(4);
   maze.keys.forEach((k) => { k.taken = true; });
   G.keysGot = maze.keys.length;
   G.exitOpen = true;
   collectSomeGems(0.62);
-  placePlayer(playerCell, dirBetween(playerCell, at(5)));
-  G.pathTrail = path.slice(0, path.length - 6).map((c) => ({ ...c }));
-  revealPath(path, 3.9);
-  for (const k of maze.keys) revealAround(k.x, k.y, 3.4);
-  for (const sh of maze.shrines) revealAround(sh.x, sh.y, 3.4);
+  placePlayer(playerCell, dirBetween(playerCell, at(3)));
+  G.pathTrail = path.slice(0, path.length - 4).map((c) => ({ ...c }));
+  revealToFraction(path, 0.80);
   revealAround(maze.exit.x, maze.exit.y, 3.6);
-  // The Drowned Bellkeeper close behind, guard already cracked once.
+  // The Drowned Bellkeeper close behind-left, guard already cracked.
+  // Offset placement guarantees boss and keeper never overlap on screen.
   const boss = G.sentries.find((s) => s.kind === 'boss');
-  placeSentry(boss, at(10), 'hunt', dirBetween(at(10), at(9)));
-  if (boss) { boss.guard = 65; boss.bossPhase = 2; }
+  if (boss) {
+    Object.assign(boss, {
+      px: playerCell.x - 3.7, py: playerCell.y + 1.5,
+      cx: playerCell.x - 4, cy: playerCell.y + 2,
+      tx: playerCell.x - 4, ty: playerCell.y + 2,
+      dir: 'E', stunT: 0, state: 'hunt', path: [],
+      guard: 65, bossPhase: 2,
+    });
+  }
   const stalkers = G.sentries.filter((s) => s.kind === 'stalker');
-  placeSentry(stalkers[0], at(14), 'hunt', dirBetween(at(14), at(13)));
-  placeSentry(stalkers[1], at(18), 'hunt', dirBetween(at(18), at(17)));
+  if (stalkers[0]) {
+    Object.assign(stalkers[0], {
+      px: playerCell.x - 5.4, py: playerCell.y - 2.3,
+      cx: playerCell.x - 5, cy: playerCell.y - 2,
+      tx: playerCell.x - 5, ty: playerCell.y - 2,
+      dir: 'E', stunT: 0, state: 'hunt', path: [],
+    });
+  }
+  if (stalkers[1]) {
+    Object.assign(stalkers[1], {
+      px: playerCell.x + 5.8, py: playerCell.y + 2.9,
+      cx: playerCell.x + 6, cy: playerCell.y + 3,
+      tx: playerCell.x + 6, ty: playerCell.y + 3,
+      dir: 'W', stunT: 0, state: 'hunt', path: [],
+    });
+  }
+  // Stalkers already know the scent; no alert callout may steal the shot.
+  for (const s of stalkers) if (s) s.alertedOnce = true;
+  G.alertCalloutCd = 99;
   const wardens = G.sentries.filter((s) => s.kind === 'warden');
   if (wardens[0]) {
     Object.assign(wardens[0], {
-      px: playerCell.x - 6.2, py: playerCell.y - 3.1,
-      cx: playerCell.x - 6, cy: playerCell.y - 3,
-      tx: playerCell.x - 6, ty: playerCell.y - 3, dir: 'E', stunT: 0, state: 'chase',
+      px: playerCell.x - 6.3, py: playerCell.y - 0.4,
+      cx: playerCell.x - 6, cy: playerCell.y,
+      tx: playerCell.x - 6, ty: playerCell.y, dir: 'E', stunT: 0, state: 'chase',
     });
   }
   if (wardens[1]) {
     Object.assign(wardens[1], {
-      px: playerCell.x + 6.8, py: playerCell.y + 3.2,
-      cx: playerCell.x + 7, cy: playerCell.y + 3,
-      tx: playerCell.x + 7, ty: playerCell.y + 3, dir: 'W', stunT: 0, state: 'chase',
+      px: playerCell.x + 6.4, py: playerCell.y + 0.7,
+      cx: playerCell.x + 6, cy: playerCell.y + 1,
+      tx: playerCell.x + 6, ty: playerCell.y + 1, dir: 'W', stunT: 0, state: 'chase',
     });
   }
   const wraiths = G.sentries.filter((s) => s.kind === 'wraith');
   if (wraiths[0]) {
     Object.assign(wraiths[0], {
-      px: playerCell.x - 5.6, py: playerCell.y + 2.7,
-      cx: playerCell.x - 6, cy: playerCell.y + 3,
-      tx: playerCell.x - 6, ty: playerCell.y + 3, dir: 'E', stunT: 0,
+      px: playerCell.x - 4.2, py: playerCell.y + 2.5,
+      cx: playerCell.x - 4, cy: playerCell.y + 3,
+      tx: playerCell.x - 4, ty: playerCell.y + 3, dir: 'E', stunT: 0,
     });
   }
   for (const sh of maze.shrines) sh.used = true; // bargains already struck
   // Ghost rival Wren a few cells ahead, racing for the same gate.
   if (G.rival) {
-    const rivalIdx = Math.max(0, path.length - 4);
+    const rivalIdx = Math.max(0, path.length - 3);
     G.rival.dist = rivalIdx;
     G.rival.px = path[rivalIdx].x;
     G.rival.py = path[rivalIdx].y;
     G.rival.dir = dirBetween(path[rivalIdx], path[rivalIdx + 1]);
     G.rival.progress = rivalIdx / Math.max(1, path.length - 1);
   }
-  G.playerProgress = 0.86;
+  G.playerProgress = 0.88;
   G.breadcrumbs = path.filter((_, i) => i % 4 === 2).slice(-8).map((c) => ({ x: c.x, y: c.y }));
   G.crumbsLeft = 6;
   G.breakerCharges = 2;
-  G.slicks = [{ x: at(8).x, y: at(8).y, t: 12 }];
+  G.slicks = [{ x: playerCell.x - 2, y: playerCell.y + 2, t: 12 }];
+  // Three fireflies freed and orbiting, a fourth cage waiting by the
+  // route, and a x5 combo chain mid-flight.
+  stageFirefliesCombo(3, 11, { x: playerCell.x + 5, y: playerCell.y - 2 });
   stageHistory({
     charms: ['swift-wick', 'iron-heart', 'greedy-eye', 'deep-lantern', 'echo-ear', 'lucky-coin'],
     medals: ['first-light', 'portal-keeper', 'untouched', 'speedrunner', 'boss-stunner', 'close-shave', 'escape-artist', 'charm-collector'],
@@ -1139,41 +1262,41 @@ function stageCover(seed = 2336118) {
   G.objectives[3].done = true;
   G.log = [
     { t: '0:15', text: 'Crystal Key found (3/3)' },
-    { t: '0:21', text: 'Exit portal open' },
+    { t: '0:21', text: 'Firefly freed (3/5)' },
     { t: '0:28', text: 'Boss guard cracked (phase 2)' },
     { t: '0:34', text: 'Oil slick poured behind you' },
     { t: '0:40', text: 'Rival Wren is ahead — race!' },
-    { t: '0:44', text: 'Near miss +250' },
+    { t: '0:44', text: 'Near miss +250 · combo ×5' },
   ];
   updateObjectives();
   snapCamera();
   burst(G, maze.exit.x, maze.exit.y, 34, '#ffd76a', 2.8, 1.2);
   burst(G, playerCell.x, playerCell.y, 20, '#5ff2d8', 2.2, 0.9);
   prewarm();
+  floater(G, playerCell.x + 0.7, playerCell.y - 1.15, '+250 ×5', '#ffd76a');
   pushToast({
     title: 'MEDAL — Boss Stunner',
     sub: 'Flash a boss warden · +150',
     color: '#ff8a8a', medal: MEDAL_BY_ID['boss-stunner'],
   });
   G.toasts[0].t = 0.8;
-  showCallout('NEAR MISS +250', 'Escape streak x6 — the Bellkeeper is right behind you', '#ffb3d9', 3);
+  showCallout('EXIT OPEN!', 'Combo ×5 — the Bellkeeper is right behind you', '#ffd76a', 3);
   G.callout.t = 0.55;
 }
 
-function stageObservatory(seed = 22355350) {
+function stageObservatory(seed = 4084438) {
   stageBase(18, seed); // Level 19 — Telescope Row (Gilded Observatory)
   const maze = G.maze;
   const keyPath = findPath(maze, maze.start.x, maze.start.y, maze.keys[2].x, maze.keys[2].y);
   const at = (back) => keyPath[Math.max(0, keyPath.length - 1 - back)];
-  const playerCell = at(5);
+  const playerCell = at(4);
   maze.keys[0].taken = true;
   maze.keys[1].taken = true;
   G.keysGot = 2;
   collectSomeGems(0.55);
-  placePlayer(playerCell, dirBetween(playerCell, at(4)));
-  revealPath(keyPath, 3.4);
+  placePlayer(playerCell, dirBetween(playerCell, at(3)));
+  revealToFraction(keyPath, 0.68);
   revealAround(maze.keys[2].x, maze.keys[2].y, 3.2);
-  for (const sh of maze.shrines) revealAround(sh.x, sh.y, 3);
   // Echo Bell reveal + Smoke Veil ghosting + compass arrow, all live.
   G.echoT = 4.2;
   G.smokeT = 3.1;
@@ -1182,34 +1305,44 @@ function stageObservatory(seed = 22355350) {
   G.compassTarget = maze.keys[2];
   G.breadcrumbs = keyPath.filter((_, i) => i % 3 === 1).slice(-8).map((c) => ({ x: c.x, y: c.y }));
   G.crumbsLeft = 5;
-  G.slicks = [{ x: at(7).x, y: at(7).y, t: 11 }];
+  G.slicks = [{ x: at(6).x, y: at(6).y, t: 11 }];
+  stageFirefliesCombo(2, 6, { x: playerCell.x + 4, y: playerCell.y + 2 });
   const stalkers = G.sentries.filter((s) => s.kind === 'stalker');
-  placeSentry(stalkers[0], at(10), 'hunt', dirBetween(at(10), at(9)));
-  placeSentry(stalkers[1], at(15), 'hunt', dirBetween(at(15), at(14)));
+  placeSentry(stalkers[0], at(8), 'hunt', dirBetween(at(8), at(7)));
+  placeSentry(stalkers[1], at(12), 'hunt', dirBetween(at(12), at(11)));
   const wraiths = G.sentries.filter((s) => s.kind === 'wraith');
   if (wraiths[0]) {
     Object.assign(wraiths[0], {
-      px: playerCell.x + 2.7, py: playerCell.y - 2.3,
+      px: playerCell.x + 2.6, py: playerCell.y - 2.1,
       cx: playerCell.x + 3, cy: playerCell.y - 2,
       tx: playerCell.x + 3, ty: playerCell.y - 2, dir: 'W', stunT: 0,
     });
   }
   if (wraiths[1]) {
     Object.assign(wraiths[1], {
-      px: playerCell.x - 3.4, py: playerCell.y + 2.6,
-      cx: playerCell.x - 3, cy: playerCell.y + 3,
-      tx: playerCell.x - 3, ty: playerCell.y + 3, dir: 'E', stunT: 0,
+      px: playerCell.x - 3.1, py: playerCell.y + 2.4,
+      cx: playerCell.x - 3, cy: playerCell.y + 2,
+      tx: playerCell.x - 3, ty: playerCell.y + 2, dir: 'E', stunT: 0,
     });
   }
   const wardens = G.sentries.filter((s) => s.kind === 'warden');
-  placeSentry(wardens[0], at(19), 'patrol', dirBetween(at(19), at(18)));
+  placeSentry(wardens[0], at(16), 'patrol', dirBetween(at(16), at(15)));
+  if (wardens[1]) {
+    Object.assign(wardens[1], {
+      px: playerCell.x + 4.8, py: playerCell.y + 2.5,
+      cx: playerCell.x + 5, cy: playerCell.y + 3,
+      tx: playerCell.x + 5, ty: playerCell.y + 3, dir: 'W', stunT: 0, state: 'patrol',
+    });
+  }
   // Smoke means hunters prowl where the keeper vanished, not at the keeper.
   for (const s of G.sentries) s.lastKnown = { x: at(9).x, y: at(9).y };
   if (G.rival) {
     G.rival.progress = 0.62;
     G.rival.dist = Math.floor(G.rival.path.length * 0.62);
-    const rp = G.rival.path[Math.min(G.rival.path.length - 1, G.rival.dist)];
-    G.rival.px = rp.x; G.rival.py = rp.y;
+    // The ghost rival drifts through the same star-chart hall, in frame.
+    G.rival.px = playerCell.x - 4.9;
+    G.rival.py = playerCell.y - 2.2;
+    G.rival.dir = 'E';
   }
   G.playerProgress = 0.58;
   stageHistory({
@@ -1226,7 +1359,7 @@ function stageObservatory(seed = 22355350) {
     { t: '0:22', text: 'Wraith drifted through a wall' },
     { t: '0:31', text: 'Echo bell rung — map lit' },
     { t: '0:38', text: 'Smoke veil — hunters blinded' },
-    { t: '0:44', text: 'Compass pulse' },
+    { t: '0:44', text: 'Firefly freed (2/5)' },
     { t: '0:49', text: 'Crystal Key echoing nearby' },
   ];
   updateObjectives();
@@ -1234,6 +1367,7 @@ function stageObservatory(seed = 22355350) {
   ringFx(G, playerCell.x, playerCell.y, 4.6, '#7fe8ff');
   burst(G, playerCell.x, playerCell.y, 24, '#c9d6ea', 2, 0.9, 3.2);
   prewarm();
+  floater(G, playerCell.x + 1.5, playerCell.y - 1.3, '+150 ×3', '#ffd76a');
   pushToast({
     title: 'MEDAL — Full Toolbox',
     sub: 'Use all 8 tools in a run · +150',
@@ -1244,7 +1378,7 @@ function stageObservatory(seed = 22355350) {
   G.callout.t = 0.55;
 }
 
-function stageShrine(seed = 15851) {
+function stageCrystal(seed = 1885129) {
   stageBase(14, seed); // Level 15 — Prism Shrine (Crystal Deep)
   const maze = G.maze;
   const shrine = maze.shrines[0];
@@ -1254,21 +1388,39 @@ function stageShrine(seed = 15851) {
   maze.keys[1].taken = true;
   G.keysGot = 2;
   collectSomeGems(0.6);
-  placePlayer(shrine, 'E');
-  revealPath(path, 3.0);
+  // Keeper stands before the shrine; the choice cards sit at the bottom
+  // of a live, bright chase scene (no dark full-screen modal).
+  const playerCell = at(3);
+  placePlayer(playerCell, dirBetween(playerCell, at(2)));
+  revealToFraction(path, 0.72);
   revealAround(shrine.x, shrine.y, 5.4);
   revealAround(maze.keys[2].x, maze.keys[2].y, 3);
-  // Hunters frozen mid-prowl around the shrine, visible behind the modal.
+  stageFirefliesCombo(4, 11, { x: playerCell.x - 5, y: playerCell.y + 1 });
   const stalkers = G.sentries.filter((s) => s.kind === 'stalker');
-  placeSentry(stalkers[0], at(6), 'hunt', dirBetween(at(6), at(5)));
+  if (stalkers[0]) {
+    Object.assign(stalkers[0], {
+      px: playerCell.x - 3.8, py: playerCell.y + 1.6,
+      cx: playerCell.x - 4, cy: playerCell.y + 2,
+      tx: playerCell.x - 4, ty: playerCell.y + 2,
+      dir: 'E', stunT: 0, state: 'hunt', path: [],
+    });
+  }
+  placeSentry(stalkers[1], at(11), 'hunt', dirBetween(at(11), at(10)));
   const wardens = G.sentries.filter((s) => s.kind === 'warden');
-  placeSentry(wardens[0], at(10), 'chase', dirBetween(at(10), at(9)));
+  placeSentry(wardens[0], at(13), 'chase', dirBetween(at(13), at(12)));
   const wraiths = G.sentries.filter((s) => s.kind === 'wraith');
   if (wraiths[0]) {
     Object.assign(wraiths[0], {
-      px: shrine.x + 3.6, py: shrine.y - 2.8,
-      cx: shrine.x + 4, cy: shrine.y - 3,
-      tx: shrine.x + 4, ty: shrine.y - 3, dir: 'W', stunT: 0,
+      px: playerCell.x + 3.4, py: playerCell.y - 2.4,
+      cx: playerCell.x + 3, cy: playerCell.y - 2,
+      tx: playerCell.x + 3, ty: playerCell.y - 2, dir: 'W', stunT: 0,
+    });
+  }
+  if (wraiths[1]) {
+    Object.assign(wraiths[1], {
+      px: playerCell.x - 4.4, py: playerCell.y - 1.8,
+      cx: playerCell.x - 4, cy: playerCell.y - 2,
+      tx: playerCell.x - 4, ty: playerCell.y - 2, dir: 'E', stunT: 0,
     });
   }
   G.breadcrumbs = path.filter((_, i) => i % 4 === 1).slice(-7).map((c) => ({ x: c.x, y: c.y }));
@@ -1286,16 +1438,18 @@ function stageShrine(seed = 15851) {
     { t: '0:16', text: 'Silver Key found (2/3)' },
     { t: '0:27', text: 'Charm found: Thorn Charm' },
     { t: '0:36', text: 'Wraith drifted through a wall' },
-    { t: '0:47', text: 'Lantern flash stunned 2 hunters' },
-    { t: '0:55', text: 'Near miss +250' },
+    { t: '0:47', text: 'Firefly freed (4/5)' },
+    { t: '0:55', text: 'Near miss +1250 · combo ×5' },
     { t: '1:03', text: 'A shrine offers a bargain' },
   ];
   updateObjectives();
   snapCamera();
+  G.cam.y += 96; // lift the chase above the bottom choice cards
   burst(G, shrine.x, shrine.y - 0.4, 34, '#b18cff', 2.6, 1);
   ringFx(G, shrine.x, shrine.y, 2.2, '#b18cff');
   prewarm();
-  // The dilemma modal itself, over the live frozen maze.
+  floater(G, playerCell.x + 0.7, playerCell.y - 1.15, '+750 ×5', '#ffd76a');
+  // The dilemma cards over the live, bright maze.
   shrine.used = true;
   G.shrineModal = {
     shrine,
@@ -1332,11 +1486,13 @@ function stageResults() {
     nearMisses: 14, bossStuns: 9, shrines: 11, bestStreak: 8,
   });
   G.zoneTimes = [286, 324, 371, 358, 392, 415];
+  G.firefliesTotal = 94;
+  G.bestComboMult = 5;
   G.fullLog = [
     { t: '4:12', text: 'L4 Boss banished: Cinder Tyrant' },
     { t: '9:03', text: 'L8 Medal earned: Escape Artist' },
-    { t: '13:47', text: 'L12 Near miss +375' },
-    { t: '18:22', text: 'L16 Shrine choice: a random charm' },
+    { t: '13:47', text: 'L12 Near miss +1250 · combo ×5' },
+    { t: '18:22', text: 'L16 All fireflies free' },
     { t: '23:15', text: 'L19 Echo bell rung — map lit' },
     { t: '27:40', text: 'L21 Ghost rival beaten +400' },
     { t: '32:08', text: 'L24 Crystal Key found (3/3)' },
@@ -1348,6 +1504,7 @@ function stageResults() {
     levelsCleared: 24, stunned: 48, wallsBroken: 11,
     medals: [...G.medals], charms: [...G.charms],
     bossStuns: 9, nearMisses: 14, shrineChoices: 11, bestStreak: 8,
+    fireflies: 94, bestCombo: 5,
     zoneTimes: [...G.zoneTimes],
   };
   G.screen = 'results';
@@ -1355,7 +1512,7 @@ function stageResults() {
 
 const STAGES = {
   cover: stageCover, observatory: stageObservatory,
-  shrine: stageShrine, results: stageResults,
+  crystal: stageCrystal, shrine: stageCrystal, results: stageResults,
 };
 window.__stage = (name, seed) => { if (STAGES[name]) STAGES[name](seed); };
 window.__game = G;

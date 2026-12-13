@@ -14,8 +14,10 @@ export const LAYOUT = {
 };
 
 // Maze geometry: one cell is two tiles; walls live on the tile between cells.
-export const TILE = 23;          // pixels per tile
-export const CELL = TILE * 2;    // pixels per maze cell (46)
+// R3 zoom: TILE 30 puts ~13x9 cells in the viewport (was ~17x12), so the
+// keeper, hunters and boss read as big characters, not grid noise.
+export const TILE = 30;          // pixels per tile
+export const CELL = TILE * 2;    // pixels per maze cell (60)
 
 // ---- tuning ----
 export const TUNING = {
@@ -56,6 +58,9 @@ export const TUNING = {
   noDamageBonus: 300,
   objectiveBonus: 150,
   nearMissScore: 250,
+  fireflyScore: 150,        // freeing a caged firefly (before combo)
+  firefliesPerLevel: 5,     // caged in dead ends, followers orbit the keeper
+  comboWindow: 4,           // seconds to chain the next scoring pickup
   bossBanishScore: 1000,
   rivalBeatScore: 400,
   medalScore: 150,
@@ -65,14 +70,14 @@ export const TUNING = {
 export const ZONES = [
   {
     id: 'ember', name: 'Ember Halls', particle: 'ember',
-    floorA: '#3d281a', floorB: '#2e1f14', grout: '#1c120a',
+    floorA: '#4a3220', floorB: '#38261a', grout: '#1c120a',
     wallTop: '#a06a42', wallFront: '#6e452a', wallEdge: '#e8aa62',
     wallSpeck: '#a06a42', accent: '#ffb347', prop: '#ff9a3c',
     fog: '10,6,4', panelAccent: '#e08a3c',
   },
   {
     id: 'verdant', name: 'Verdant Hollow', particle: 'petal',
-    floorA: '#24381f', floorB: '#1b2b1a', grout: '#101c10',
+    floorA: '#2c4526', floorB: '#21351f', grout: '#101c10',
     wallTop: '#5d8a5c', wallFront: '#3a5c40', wallEdge: '#9ed48a',
     wallSpeck: '#5d8a5c', accent: '#b8e986', prop: '#8fe388',
     fog: '4,10,6', panelAccent: '#6fae5e',
@@ -81,29 +86,29 @@ export const ZONES = [
     // The cover zone: teal floodwater, gold trim, lily pads and ripples —
     // a deliberate contrast against every brown lantern maze in the field.
     id: 'flooded', name: 'Flooded Crypt', particle: 'ripple',
-    floorA: '#134e52', floorB: '#0e3d45', grout: '#07262e',
-    wallTop: '#2e8f8a', wallFront: '#1a5c60', wallEdge: '#ffd76a',
+    floorA: '#1a6468', floorB: '#124e57', grout: '#0a323c',
+    wallTop: '#3bb3a6', wallFront: '#1f6f72', wallEdge: '#ffd76a',
     wallSpeck: '#3fb3a6', accent: '#5ff2d8', prop: '#ffd76a',
     fog: '3,16,20', panelAccent: '#2ec4b6',
   },
   {
     id: 'crystal', name: 'Crystal Deep', particle: 'sparkle',
-    floorA: '#21244a', floorB: '#171930', grout: '#0d0f20',
-    wallTop: '#5a6fc0', wallFront: '#38477e', wallEdge: '#8fe0ff',
+    floorA: '#2a2e5c', floorB: '#1e2142', grout: '#0d0f20',
+    wallTop: '#6c82d4', wallFront: '#44559a', wallEdge: '#8fe0ff',
     wallSpeck: '#5e74c4', accent: '#7fd4ff', prop: '#b18cff',
     fog: '5,6,18', panelAccent: '#5e8fe0',
   },
   {
     // Deep indigo and gold: star charts, orreries, constellation inlay.
     id: 'observatory', name: 'Gilded Observatory', particle: 'starmote',
-    floorA: '#232050', floorB: '#191741', grout: '#0e0c2a',
-    wallTop: '#5a4fa3', wallFront: '#3a3272', wallEdge: '#ffd76a',
+    floorA: '#2e2966', floorB: '#211d52', grout: '#0e0c2a',
+    wallTop: '#6e60bc', wallFront: '#483e8c', wallEdge: '#ffd76a',
     wallSpeck: '#7a6fd0', accent: '#ffd76a', prop: '#ffe9a8',
     fog: '7,6,26', panelAccent: '#c9a45c',
   },
   {
     id: 'void', name: 'The Void Below', particle: 'mote',
-    floorA: '#2a1e47', floorB: '#1f1533', grout: '#120a20',
+    floorA: '#37275c', floorB: '#281c44', grout: '#120a20',
     wallTop: '#6e52a8', wallFront: '#483372', wallEdge: '#e8c87a',
     wallSpeck: '#7058a8', accent: '#ffd76a', prop: '#c99aff',
     fog: '8,4,18', panelAccent: '#a87fe0',

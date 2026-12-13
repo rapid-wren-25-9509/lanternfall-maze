@@ -277,8 +277,8 @@ function drawLeftPanel(ctx, G) {
   const runStats = [
     ['Near miss', String(G.nearMissTotal)],
     ['Boss stuns', String(G.bossStuns)],
-    ['Shrines', String(G.shrineChoices)],
-    ['Best streak', `x${G.bestStreak}`],
+    ['Fireflies', String(G.firefliesTotal || 0)],
+    ['Best combo', `×${G.bestComboMult || 1}`],
   ];
   runStats.forEach(([label, value], i) => {
     const sx = innerX + (i % 2) * 98;
@@ -397,6 +397,12 @@ export function drawMinimap(ctx, G, box) {
       dot(ch.x, ch.y, Math.max(1.8, cs * 0.2), '#ffe9a8');
     }
   }
+  for (const fly of maze.fireflies || []) {
+    if (!fly.taken && (G.explored[fly.y * maze.w + fly.x] || G.echoT > 0)) {
+      ring(fly.x, fly.y, Math.max(3.8, cs * 0.44), 'rgba(216,255,138,0.9)');
+      dot(fly.x, fly.y, Math.max(2, cs * 0.22), '#d8ff8a');
+    }
+  }
   if (G.echoT > 0) {
     for (const trap of maze.traps) dot(trap.x, trap.y, Math.max(2, cs * 0.24), '#ff5a5a');
   }
@@ -471,12 +477,12 @@ function drawRightPanel(ctx, G) {
   ctx.fillText(`${Math.round(exploredFraction(G) * 100)}% inked`, innerX + innerW, y + 0.5);
   ctx.restore();
   y += 13;
-  drawMinimap(ctx, G, { x: innerX, y, w: innerW, h: 146 });
-  y += 156;
+  drawMinimap(ctx, G, { x: innerX, y, w: innerW, h: 128 });
+  y += 138;
 
   const legend = [
     ['#ffffff', 'You'], ['#ffd76a', 'Exit'], ['#ffb347', 'Key'],
-    ['#ff5a5a', 'Hunter'], ['#7fe8ff', 'Rival'], ['#b18cff', 'Shrine'],
+    ['#ff5a5a', 'Hunter'], ['#7fe8ff', 'Rival'], ['#d8ff8a', 'Firefly'],
   ];
   ctx.save();
   ctx.font = FONTS.hudSmall;
@@ -490,7 +496,7 @@ function drawRightPanel(ctx, G) {
     ctx.fillText(label, lx + 12, ly);
   });
   ctx.restore();
-  y += 42;
+  y += 38;
 
   panelHeader(ctx, innerX, y, innerW, 'THREAT', zone.accent);
   y += 13;
@@ -515,7 +521,7 @@ function drawRightPanel(ctx, G) {
     : 'The corridors feel quiet… for now';
   ctx.fillText(truncate(ctx, threatText, innerW), innerX, y + 26);
   ctx.restore();
-  y += 42;
+  y += 38;
 
   // Escape streak: grows while a hunter breathes down your neck.
   panelHeader(ctx, innerX, y, innerW - 44, 'ESCAPE STREAK', zone.accent);
@@ -534,7 +540,46 @@ function drawRightPanel(ctx, G) {
   ctx.textAlign = 'left';
   ctx.fillText(`Near misses ${G.nearMissTotal} · best streak x${G.bestStreak}`, innerX, y + 24);
   ctx.restore();
-  y += 38;
+  y += 36;
+
+  // Combo multiplier + firefly rescue: the two R3 systems, one tidy block.
+  panelHeader(ctx, innerX, y, innerW - 52, 'COMBO', zone.accent);
+  ctx.save();
+  ctx.font = '700 17px "Segoe UI", system-ui, sans-serif';
+  ctx.fillStyle = (G.comboMult || 1) >= 5 ? '#ffd76a'
+    : (G.comboMult || 1) >= 2 ? '#ffb3d9' : '#f2e7c9';
+  ctx.textAlign = 'right';
+  ctx.fillText(`×${G.comboMult || 1}`, innerX + innerW, y + 1);
+  ctx.restore();
+  y += 11;
+  bar(ctx, innerX, y, innerW, 11,
+    Math.max(0, Math.min(1, (G.comboT || 0) / TUNING.comboWindow)),
+    (G.comboMult || 1) >= 5 ? '#ffd76a' : '#e08ab8');
+  y += 25;
+  ctx.save();
+  ctx.font = FONTS.hud;
+  ctx.fillStyle = '#d8ff8a';
+  ctx.textAlign = 'left';
+  const flyTotal = (G.maze.fireflies || []).length || TUNING.firefliesPerLevel;
+  ctx.fillText(`FIREFLIES ${G.firefliesGot || 0}/${flyTotal}`, innerX, y + 4);
+  for (let i = 0; i < flyTotal; i++) {
+    const fx = innerX + innerW - 10 - (flyTotal - 1 - i) * 19;
+    const lit = i < (G.firefliesGot || 0);
+    if (lit) {
+      const glow = ctx.createRadialGradient(fx, y, 1, fx, y, 11);
+      glow.addColorStop(0, 'rgba(230,255,160,0.9)');
+      glow.addColorStop(1, 'rgba(216,255,138,0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath(); ctx.arc(fx, y, 11, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.fillStyle = lit ? '#f4ffb8' : 'rgba(170,180,204,0.45)';
+    ctx.beginPath(); ctx.arc(fx, y, 4.2, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = lit ? 'rgba(216,255,138,0.9)' : 'rgba(140,150,175,0.5)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.arc(fx, y, 7, 0, Math.PI * 2); ctx.stroke();
+  }
+  ctx.restore();
+  y += 18;
 
   // Ghost rival race.
   panelHeader(ctx, innerX, y, innerW, 'GHOST RIVAL', zone.accent);
@@ -763,35 +808,36 @@ function wrapText(ctx, text, maxW) {
   return lines;
 }
 
-// Shrine dilemma modal over the live (frozen) maze.
+// Shrine dilemma: two choice cards across the BOTTOM of the live maze
+// (R3) — the chase stays visible and bright above them, no dark modal.
 export function drawShrineModal(ctx, G) {
   const modal = G.shrineModal;
   if (!modal) return;
   const view = LAYOUT.maze;
   ctx.save();
-  ctx.fillStyle = 'rgba(5,6,16,0.58)';
-  ctx.fillRect(view.x, view.y, view.w, view.h);
-  const w = 664, h = 348;
-  const x = view.x + (view.w - w) / 2;
-  const y = view.y + (view.h - h) / 2;
-  drawPanel(ctx, x, y, w, h, '#b18cff');
-  ctx.textAlign = 'center';
-  ctx.font = FONTS.tiny;
-  ctx.fillStyle = '#b18cff';
-  ctx.fillText('✦  A BARGAIN IS OFFERED  ✦', x + w / 2, y + 30);
-  ctx.font = '700 30px Georgia, "Times New Roman", serif';
-  ctx.fillStyle = 'rgba(42,24,74,0.95)';
-  ctx.fillText(modal.dilemma.title, x + w / 2, y + 66);
+  const w = view.w - 28, h = 196;
+  const x = view.x + 14;
+  const y = view.y + view.h - h - 12;
+  ctx.fillStyle = 'rgba(10,10,24,0.88)';
+  roundRect(ctx, x, y, w, h, 12);
+  ctx.fill();
+  ctx.strokeStyle = '#b18cff';
+  ctx.lineWidth = 2;
+  roundRect(ctx, x, y, w, h, 12);
+  ctx.stroke();
+  ctx.textAlign = 'left';
+  ctx.font = '700 21px Georgia, "Times New Roman", serif';
   ctx.fillStyle = '#e9dcff';
-  ctx.fillText(modal.dilemma.title, x + w / 2, y + 63);
+  ctx.fillText(`✦ ${modal.dilemma.title}`, x + 20, y + 32);
   ctx.font = FONTS.hudSmall;
   ctx.fillStyle = 'rgba(232,221,201,0.92)';
-  ctx.fillText('Every blessing is chained to a curse. Choose one — there is no walking away.', x + w / 2, y + 86);
+  ctx.textAlign = 'right';
+  ctx.fillText('Every blessing is chained to a curse — press 1 or 2', x + w - 20, y + 31);
 
   modal.dilemma.choices.forEach((choice, i) => {
-    const cw = 300, ch = 196;
-    const cxp = x + 24 + i * (cw + 16);
-    const cyp = y + 104;
+    const cw = (w - 52) / 2, ch = 132;
+    const cxp = x + 16 + i * (cw + 20);
+    const cyp = y + 48;
     const hover = G.mouse.x >= cxp && G.mouse.x <= cxp + cw && G.mouse.y >= cyp && G.mouse.y <= cyp + ch;
     G.buttons.push({ x: cxp, y: cyp, w: cw, h: ch, action: `shrine${i}` });
     ctx.save();
@@ -821,30 +867,23 @@ export function drawShrineModal(ctx, G) {
     ctx.textAlign = 'left';
     ctx.font = FONTS.tiny;
     ctx.fillStyle = '#8fe388';
-    ctx.fillText('✦ BLESSING', cxp + 20, cyp + 66);
+    ctx.fillText('✦ BLESSING', cxp + 20, cyp + 58);
     ctx.font = '700 15px "Segoe UI", system-ui, sans-serif';
     ctx.fillStyle = '#eaffea';
-    wrapText(ctx, choice.blessing, cw - 40).slice(0, 3).forEach((line, li) => {
-      ctx.fillText(line, cxp + 20, cyp + 90 + li * 20);
+    wrapText(ctx, choice.blessing, cw - 40).slice(0, 2).forEach((line, li) => {
+      ctx.fillText(line, cxp + 20, cyp + 78 + li * 18);
     });
-    ctx.strokeStyle = 'rgba(201,164,92,0.4)';
-    ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(cxp + 20, cyp + 128); ctx.lineTo(cxp + cw - 20, cyp + 128); ctx.stroke();
     ctx.font = FONTS.tiny;
     ctx.fillStyle = '#ff8a8a';
-    ctx.fillText('† CURSE', cxp + 20, cyp + 148);
+    ctx.fillText('† CURSE', cxp + 20, cyp + 104);
     ctx.font = '700 15px "Segoe UI", system-ui, sans-serif';
     ctx.fillStyle = '#ffe3e3';
-    wrapText(ctx, choice.curse, cw - 40).slice(0, 2).forEach((line, li) => {
-      ctx.fillText(line, cxp + 20, cyp + 172 + li * 20);
+    wrapText(ctx, choice.curse, cw - 40).slice(0, 1).forEach((line) => {
+      ctx.fillText(line, cxp + 20, cyp + 123);
     });
     ctx.restore();
   });
 
-  ctx.textAlign = 'center';
-  ctx.font = FONTS.hudSmall;
-  ctx.fillStyle = 'rgba(200,190,160,0.92)';
-  ctx.fillText('Press 1 or 2, or click a path — the hunters wait, frozen, while you choose', x + w / 2, y + h - 18);
   ctx.restore();
 }
 
@@ -866,7 +905,10 @@ export function drawCallout(ctx, G) {
   ctx.scale(0.82 + ease * 0.18, 0.82 + ease * 0.18);
   ctx.font = FONTS.callout;
   const tw = ctx.measureText(c.text).width;
-  const bw = tw + 92;
+  ctx.font = FONTS.hud;
+  const subW = c.sub ? ctx.measureText(c.sub).width : 0;
+  ctx.font = FONTS.callout;
+  const bw = Math.min(view.w - 70, Math.max(tw, subW) + 92);
   const bh = c.sub ? 84 : 66;
   ctx.fillStyle = 'rgba(84,58,8,0.92)';
   for (const side of [-1, 1]) {

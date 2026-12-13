@@ -13,7 +13,10 @@ You are a little hooded lantern keeper descending into a sunken labyrinth. Every
 - **8 tools that change the route** — Compass Pulse (Q), Breadcrumbs (E), Wall Breaker (Space), Lantern Flash (F), Leap Boots (R), Smoke Veil (V), Echo Bell (B), Oil Slick (X), all with charges and cooldowns
 - **12 charms, shrine dilemmas, 18 medals** — passive relics in dead ends, blessing-versus-curse shrine choices, and medals toasted live as you earn them
 - **Escape streak, near misses, ghost rival** — danger close by builds a score streak, near misses pay out, and rival Wren races you to the exit on some levels
-- **A map that fills as you go** — the labyrinth map inks in cell by cell as you explore, with key, exit, shrine, rival, boss and Echo-Bell markers
+- **Firefly rescue** — five caged fireflies hide in each level's dead ends; freeing one adds a glowing follower that orbits your lantern, tracked in the HUD as FIREFLIES n/5
+- **Combo multiplier** — gems, keys, near misses and freed fireflies chain inside a 4-second window for ×2 / ×3 / ×5 score, with a combo bar and floating multiplied-score popups; taking a hit breaks the chain
+- **Zoomed 2.5D view** — a close follow camera with lookahead, raised dimensional walls with drop shadows, big characters with alert badges, warm lantern light, a red threat arrow at the viewport edge, and shrine choices as cards over the live maze
+- **A map that fills as you go** — the labyrinth map inks in cell by cell as you explore, with key, exit, firefly, rival, boss and Echo-Bell markers
 - **Timed and counted** — level timer and move counter against par, score, gems, lives, lantern oil, objectives checklist and a live run log
 - **Wrong turns cost** — dead ends hide spike plates, slow goo and alarm bells that call every hunter; lantern oil burns as you walk, so backtracking literally costs light
 - **Rich results screen** — grade medal (S/A/B/C), final score, 12 stat cells, charms row, 18-medal wall, per-zone time bars, WHAT HAPPENED run log, and THE ESCAPE map with your path traced in gold
